@@ -11,7 +11,8 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
 VERSION="1.8.0"   # keep in sync with bin/airplay-receiver and airplay-receiver-gui
 PREFIX="${PREFIX:-$HOME/.local}"
-SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # scripts/
+SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"       # repo root (bin/, share/)
 
 info "Installing uxplay-easy v$VERSION"
 
@@ -42,7 +43,7 @@ if [ -n "$uxver" ]; then
       read -rp "Build and install UxPlay 1.74 from source now? [Y/n] " ans
       case "${ans:-Y}" in
         [nN]*) warn "Skipping. You can build it later with:  airplay-build-uxplay" ;;
-        *)     bash "$SRC_DIR/build-uxplay.sh" ;;
+        *)     bash "$SCRIPT_DIR/build-uxplay.sh" ;;
       esac
     else
       warn "Run 'airplay-build-uxplay' to upgrade (needed for mirroring to work)."
@@ -57,9 +58,9 @@ install -d "$PREFIX/bin"
 install -m 0755 "$SRC_DIR/bin/airplay-receiver"     "$PREFIX/bin/"
 install -m 0755 "$SRC_DIR/bin/airplay-receiver-gui" "$PREFIX/bin/"
 # The updater, exposed as 'airplay-update' so future updates are one command.
-install -m 0755 "$SRC_DIR/reinstall.sh"             "$PREFIX/bin/airplay-update"
+install -m 0755 "$SCRIPT_DIR/reinstall.sh"          "$PREFIX/bin/airplay-update"
 # Source builder for UxPlay (fixes old-apt-version clock-sync bugs).
-install -m 0755 "$SRC_DIR/build-uxplay.sh"          "$PREFIX/bin/airplay-build-uxplay"
+install -m 0755 "$SCRIPT_DIR/build-uxplay.sh"       "$PREFIX/bin/airplay-build-uxplay"
 info "Installed commands to $PREFIX/bin (including 'airplay-update', 'airplay-build-uxplay')"
 
 # ---- 3. desktop entry + icon ----------------------------------------------
