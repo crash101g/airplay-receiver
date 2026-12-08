@@ -28,6 +28,10 @@
 # Low latency: mirrored frames are shown as soon as they are decoded (on by
 #   default). Set AIRPLAY_LOWLATENCY=0 for strict lip sync instead.
 #
+# Timeout: the session is dropped after 60 s with no word from the device
+#   (uxplay's own default is 15 s). Change it with AIRPLAY_RESET=120, or
+#   AIRPLAY_RESET=0 to never time out.
+#
 set -euo pipefail
 
 VERSION="1.8.0"   # keep in sync with airplay-receiver-gui and install.sh
@@ -37,6 +41,7 @@ VERSION="1.8.0"   # keep in sync with airplay-receiver-gui and install.sh
 : "${AIRPLAY_SINK:=xvimagesink}"   # video output; xvimagesink = movable/resizable on COSMIC
 : "${AIRPLAY_FPS:=60}"             # max mirroring frame rate (uxplay's own default is 30)
 : "${AIRPLAY_LOWLATENCY:=1}"       # 1 = show frames immediately (-vsync no); 0 = strict A/V sync
+: "${AIRPLAY_RESET:=60}"           # seconds of device silence before dropping the session (0 = never)
 UXPLAY_BIN="${UXPLAY_BIN:-uxplay}"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -82,7 +87,7 @@ case "$preset" in
     echo "airplay-receiver $VERSION"; exit 0 ;;
   -h|--help|help)
     echo "airplay-receiver $VERSION"
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *)
     die "unknown preset '$preset'. Run 'airplay-receiver help'." ;;
 esac
@@ -104,6 +109,11 @@ if [ "$want_video" = "1" ]; then
 else
     args+=( -vs 0 )   # audio-only: no video display window
 fi
+
+# -reset n: give up on a silent device after n seconds. uxplay's default of 15 s
+# drops mirroring on short Wi-Fi stalls; 60 s rides those out.
+[[ "$AIRPLAY_RESET" =~ ^[0-9]+$ ]] || die "AIRPLAY_RESET must be a number of seconds, got '$AIRPLAY_RESET'"
+args+=( -reset "$AIRPLAY_RESET" )
 
 # Anything left on the command line is forwarded verbatim to uxplay.
 args+=( "$@" )
