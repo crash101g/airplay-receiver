@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Apple AirPlay Receiver (Quick Start)
+Comment=Start right away: no password, fullscreen, low-latency mirroring
+Exec=airplay-receiver-gui --mode open --fullscreen --low-latency --start
+Icon=airplay-receiver
+Terminal=false
+Categories=AudioVideo;Player;Network;
+Keywords=airplay;mirror;cast;screen;iphone;ipad;mac;uxplay;open;fullscreen;tv;
+StartupNotify=true

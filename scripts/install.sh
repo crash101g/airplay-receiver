@@ -67,6 +67,7 @@ info "Installed commands to $PREFIX/bin (including 'airplay-update', 'airplay-bu
 install -d "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps"
 install -m 0644 "$SRC_DIR/share/applications/airplay-receiver.desktop"      "$PREFIX/share/applications/"
 install -m 0644 "$SRC_DIR/share/applications/airplay-receiver-open.desktop" "$PREFIX/share/applications/"
+install -m 0644 "$SRC_DIR/share/applications/airplay-receiver-quick.desktop" "$PREFIX/share/applications/"
 if [ -f "$SRC_DIR/share/icons/airplay-receiver.svg" ]; then
   install -m 0644 "$SRC_DIR/share/icons/airplay-receiver.svg" \
     "$PREFIX/share/icons/hicolor/scalable/apps/airplay-receiver.svg"
