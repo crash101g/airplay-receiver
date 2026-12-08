@@ -50,6 +50,10 @@ FPS = {
     "30": ("30 fps — lighter on CPU and Wi-Fi", ["-fps", "30"]),
 }
 
+# Seconds of silence from the device before uxplay drops the session
+# (uxplay -reset; its own default is 15, 0 = never).
+RESET_SECONDS = 60
+
 # ---- Saved settings ----------------------------------------------------------
 # Stored per user in the OS's standard config folder. The password is NOT
 # saved, so it never sits on disk in plain text.
@@ -295,6 +299,9 @@ class ReceiverWindow(Adw.ApplicationWindow):
             if password:
                 preset_args += ["-pw", password]
         argv += preset_args
+        # -reset: drop the session only after this many seconds of silence from
+        # the device. uxplay's default of 15 s kicks people off on brief Wi-Fi stalls.
+        argv += ["-reset", str(RESET_SECONDS)]
         return argv
 
     def _needs_password(self):
