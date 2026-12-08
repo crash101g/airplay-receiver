@@ -84,9 +84,9 @@ esac
 cat <<EOF
 
 Done — uxplay-easy v$VERSION installed. Try it:
-  airplay-receiver            # terminal, secure PIN mode (default)
-  airplay-receiver open       # no PIN, trusted LAN only
-  airplay-receiver-gui        # graphical app (also in your app launcher)
+  airplay-receiver               # terminal, open mode: no password (default)
+  airplay-receiver locked PASS   # require password PASS to connect
+  airplay-receiver-gui           # graphical app (also in your app launcher)
 
 To update later: download the new tarball into this folder and run:
   airplay-update
