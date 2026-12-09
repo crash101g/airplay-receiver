@@ -120,6 +120,11 @@ args+=( "$@" )
 
 command -v "$UXPLAY_BIN" >/dev/null 2>&1 || die "uxplay not found on PATH. Install it first (run ./install.sh or 'sudo apt install uxplay')."
 
-info "airplay-receiver $VERSION — launching: $UXPLAY_BIN ${args[*]}"
+# Echo the command with the password hidden: the terminal may be on a TV.
+shown=( "${args[@]}" )
+for i in "${!shown[@]}"; do
+  [ "${shown[$i]}" = "-pw" ] && [ $((i + 1)) -lt ${#shown[@]} ] && shown[$((i + 1))]="****"
+done
+info "airplay-receiver $VERSION — launching: $UXPLAY_BIN ${shown[*]}"
 info "Fullscreen: double-click the video window, or press F11 / left-Alt+Enter."
 exec "$UXPLAY_BIN" "${args[@]}"
