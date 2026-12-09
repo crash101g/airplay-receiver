@@ -56,7 +56,6 @@ args=( -n "$AIRPLAY_NAME" -nh )
 # Wayland sink opens an undecorated window you can't move/resize; xvimagesink
 # (via XWayland) gives a normal movable/resizable window, so it's the default.
 # Override with AIRPLAY_SINK=waylandsink, AIRPLAY_SINK=glimagesink, etc.
-: "${AIRPLAY_SINK:=xvimagesink}"
 want_video=1
 
 preset="${1:-open}"; shift || true

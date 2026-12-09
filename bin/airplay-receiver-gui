@@ -106,6 +106,15 @@ PIN_RE = re.compile(r'ENTER PIN\s*=\s*"?(\d{3,6})"?')
 LOG_MAX_LINES = 1000
 
 
+NO_LAUNCH_OPTIONS = argparse.Namespace(
+    mode=None, low_latency=None, fullscreen=False, start=False)
+
+
+def has_launch_options(o):
+    """True if o changes settings (as opposed to only --start or nothing)."""
+    return bool(o.mode or o.low_latency is not None or o.fullscreen)
+
+
 def redact_argv(argv):
     """Copy of argv with the -pw value hidden, safe to show on screen."""
     out = list(argv)
@@ -125,12 +134,8 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.cancellable = None
         self._log_end = None      # Gtk.TextMark that follows the end of the log
         self._secret = ""         # password of the running session, hidden in the log
-        self.opts = opts or argparse.Namespace(
-            mode=None, low_latency=None, fullscreen=False, start=False)
-        # Launch options apply to this session only: don't save them over the
-        # settings the user picked in the normal app.
-        o = self.opts
-        self._persist = not (o.mode or o.low_latency is not None or o.fullscreen)
+        self.opts = opts or NO_LAUNCH_OPTIONS
+        self._persist = not has_launch_options(self.opts)
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -276,6 +281,24 @@ class ReceiverWindow(Adw.ApplicationWindow):
         if o.low_latency is not None:
             self.lowlat_row.set_active(o.low_latency)
 
+    def relaunch(self, opts):
+        """Apply a later launch's options (e.g. Quick Start clicked while the
+        app is already open) instead of silently ignoring them."""
+        if not has_launch_options(opts) and not opts.start:
+            return                      # plain launch: just show the window
+        if self.proc is not None:
+            self._append("Receiver is already running: press Stop first to "
+                         "use the new launch options.\n")
+            return
+        self.opts = opts
+        # Launch options apply to this session only: don't save them over the
+        # settings the user picked in the normal app.
+        if has_launch_options(opts):
+            self._persist = False
+        self._apply_launch_options()
+        if opts.start:
+            GLib.idle_add(self._autostart)
+
     def _autostart(self):
         self._on_start(None)
         return GLib.SOURCE_REMOVE
@@ -377,6 +400,11 @@ class ReceiverWindow(Adw.ApplicationWindow):
         stdbuf = GLib.find_program_in_path("stdbuf")
         if stdbuf:
             argv = [stdbuf, "-oL", "-eL"] + argv
+        # If this app crashes or is killed, take uxplay down with it. Otherwise
+        # an orphaned uxplay keeps the AirPlay ports and the next start fails.
+        setpriv = GLib.find_program_in_path("setpriv")
+        if setpriv:
+            argv = [setpriv, "--pdeathsig", "TERM"] + argv
         self._secret = self.pw_row.get_text().strip()
         # Never echo the password: the log may be on a TV in plain view.
         self._append("$ " + " ".join(shlex.quote(a) for a in redact_argv(argv)) + "\n")
@@ -433,16 +461,25 @@ class ReceiverWindow(Adw.ApplicationWindow):
 
 
 class ReceiverApp(Adw.Application):
-    def __init__(self, opts=None):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
-        self.uxplay_path = GLib.find_program_in_path("uxplay") or "uxplay"
-        self.opts = opts
+    """Single instance: launching it again hands that launch's options to the
+    running app (do_command_line) instead of starting a second copy."""
 
-    def do_activate(self):
+    def __init__(self):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.uxplay_path = GLib.find_program_in_path("uxplay") or "uxplay"
+
+    def do_command_line(self, cmdline):
+        # Already validated by parse_args() in the launching process, so this
+        # can't hit --help or an error (which would exit the running app).
+        opts = parse_args(cmdline.get_arguments()[1:])
         win = self.props.active_window
         if not win:
-            win = ReceiverWindow(self, self.opts)
+            win = ReceiverWindow(self, opts)
+        else:
+            win.relaunch(opts)
         win.present()
+        return 0
 
 
 def parse_args(argv=None):
@@ -465,8 +502,8 @@ def parse_args(argv=None):
 
 
 def main():
-    app = ReceiverApp(parse_args())
-    return app.run(None)
+    parse_args()   # handle --help, --version and bad options here, locally
+    return ReceiverApp().run(sys.argv)
 
 
 if __name__ == "__main__":
