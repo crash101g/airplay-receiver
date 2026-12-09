@@ -17,11 +17,23 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 REPO="https://github.com/FDH2/UxPlay.git"
+# Pinned UxPlay commit (1.74): we build and install this as root, so never take
+# whatever happens to be on UxPlay's main branch. Keep in sync with
+# packaging/build-deb.sh. Override with UXPLAY_REF=<commit> to test another.
+UXPLAY_REF="${UXPLAY_REF:-28ed70a9876fe3f5864479f4e0d07abe4678383a}"
 SRC="${HOME}/.cache/uxplay-easy/UxPlay"
 
+# Our patches: next to this script in the repo, or where install.sh put them.
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+PATCH_DIR=""
+for d in "$SCRIPT_DIR/../patches" \
+         "$SCRIPT_DIR/../share/airplay-receiver/patches"; do
+  if [ -d "$d" ]; then PATCH_DIR="$(cd "$d" && pwd)"; break; fi
+done
+
 # Run from a directory that is guaranteed to exist. If this script is launched
-# from a folder that was just deleted (e.g. by airplay-update), the shell's CWD
-# is gone and git/cmake fail with "Unable to read current working directory".
+# from a folder that was just deleted, the shell's CWD is gone and git/cmake
+# fail with "Unable to read current working directory".
 cd "$HOME" 2>/dev/null || cd / || true
 
 # ---- 1. build dependencies -------------------------------------------------
@@ -34,65 +46,31 @@ sudo apt install -y \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-vaapi
 
-# ---- 2. fetch source -------------------------------------------------------
-if [ -d "$SRC/.git" ]; then
-  info "Updating existing checkout at $SRC"
-  git -C "$SRC" fetch --depth 1 origin && git -C "$SRC" reset --hard origin/HEAD
-else
-  info "Cloning UxPlay into $SRC"
-  mkdir -p "$(dirname "$SRC")"
+# ---- 2. fetch the pinned source ------------------------------------------
+if [ ! -d "$SRC/.git" ]; then
+  info "Setting up a UxPlay checkout at $SRC"
   rm -rf "$SRC"
-  git clone --depth 1 "$REPO" "$SRC"
+  mkdir -p "$SRC"
+  git -C "$SRC" init -q
+  git -C "$SRC" remote add origin "$REPO"
 fi
+info "Fetching UxPlay ${UXPLAY_REF:0:12}…"
+git -C "$SRC" fetch -q --depth 1 origin "$UXPLAY_REF"
+# Throw away any earlier build's patches or edits before checking out.
+git -C "$SRC" checkout -q --force --detach FETCH_HEAD
+git -C "$SRC" clean -qfdx
 
-# ---- 2b. patch: double-click toggles fullscreen ----------------------------
-# UxPlay natively toggles fullscreen on F11 / left-Alt+Enter (key events on its
-# X11 video window). This adds the same toggle on a left-button double-click,
-# using GStreamer mouse navigation events that xvimagesink already forwards.
-info "Applying double-click-to-fullscreen patch…"
-python3 - "$SRC/renderers/video_renderer.c" <<'PYEOF'
-import sys
-path = sys.argv[1]
-src = open(path, encoding="utf-8").read()
-
-if "last_click_us" in src:
-    print("  already patched; skipping")
-    sys.exit(0)
-if "GST_NAVIGATION_EVENT_KEY_PRESS" not in src or "switch (event_type) {" not in src:
-    print("  WARNING: expected code not found — skipping patch (F11 still works)")
-    sys.exit(0)
-
-# 1) a static timestamp for detecting the double-click
-src = src.replace(
-    "static bool alt_keypress = false;",
-    "static bool alt_keypress = false;\n"
-    "static gint64 last_click_us = 0; /* for double-click fullscreen toggle */",
-    1,
-)
-
-# 2) a mouse-button case in the navigation event switch
-case_code = (
-    "switch (event_type) {\n"
-    "                    case GST_NAVIGATION_EVENT_MOUSE_BUTTON_PRESS: {\n"
-    "                        gint _btn = 0; gdouble _mx = 0, _my = 0;\n"
-    "                        if (gst_navigation_event_parse_mouse_button_event (event, &_btn, &_mx, &_my) && _btn == 1) {\n"
-    "                            gint64 _now = g_get_monotonic_time();\n"
-    "                            if (_now - last_click_us > 0 && _now - last_click_us < 400000) {\n"
-    "                                fullscreen = !(fullscreen);\n"
-    "                                set_fullscreen(renderer->gst_window, &fullscreen);\n"
-    "                                last_click_us = 0;\n"
-    "                            } else {\n"
-    "                                last_click_us = _now;\n"
-    "                            }\n"
-    "                        }\n"
-    "                        break;\n"
-    "                    }\n"
-)
-src = src.replace("switch (event_type) {", case_code, 1)
-
-open(path, "w", encoding="utf-8").write(src)
-print("  patched: double-click now toggles fullscreen")
-PYEOF
+# ---- 2b. patches (double-click toggles fullscreen) -------------------------
+# The same patch files the .deb uses, so the two builds can't drift apart.
+if [ -n "$PATCH_DIR" ]; then
+  for p in "$PATCH_DIR"/*.patch; do
+    [ -e "$p" ] || continue
+    git -C "$SRC" apply "$p" || die "patch $(basename "$p") does not apply to UxPlay ${UXPLAY_REF:0:12}"
+    info "Applied $(basename "$p")"
+  done
+else
+  warn "Patches not found; building plain UxPlay (F11 still toggles fullscreen)."
+fi
 
 # ---- 3. build --------------------------------------------------------------
 info "Building…"
