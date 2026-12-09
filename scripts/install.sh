@@ -82,6 +82,15 @@ case ":$PATH:" in
      printf '      export PATH="%s/bin:$PATH"\n' "$PREFIX" ;;
 esac
 
+# How to update depends on where this copy came from.
+if git -C "$SRC_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  update_hint="To update later, pull the latest code and rerun this installer:
+  cd \"$SRC_DIR\" && git pull && ./scripts/install.sh"
+else
+  update_hint="To update later, download the newest release from
+  https://github.com/crash101g/airplay-receiver/releases"
+fi
+
 cat <<EOF
 
 Done — uxplay-easy v$VERSION installed. Try it:
@@ -89,8 +98,7 @@ Done — uxplay-easy v$VERSION installed. Try it:
   airplay-receiver locked PASS   # require password PASS to connect
   airplay-receiver-gui           # graphical app (also in your app launcher)
 
-To update later: download the new tarball into this folder and run:
-  airplay-update
+$update_hint
 
 If a device can't find the receiver, check your firewall (mDNS is UDP 5353)
 and that avahi-daemon is running:  systemctl status avahi-daemon
