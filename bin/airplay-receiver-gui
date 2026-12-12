@@ -12,7 +12,7 @@ Dependencies on the target machine (all in Pop!_OS repos):
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk, Adw, GLib, Gio, Pango
+from gi.repository import Gtk, Adw, GLib, Gio, GObject, Pango
 
 import argparse
 import json
@@ -24,9 +24,131 @@ import socket
 import subprocess
 import sys
 
+
+# ---- libadwaita compatibility --------------------------------------------------
+# Ubuntu 22.04 ships libadwaita 1.1 and Debian 12 ships 1.2, but SwitchRow and
+# ToolbarView need 1.4, Banner needs 1.3 and EntryRow needs 1.2. Use the real
+# widget when it exists, else a small stand-in with the same methods.
+# AIRPLAY_GUI_COMPAT=1 forces the stand-ins (to test them on a newer system).
+_FORCE_COMPAT = os.environ.get("AIRPLAY_GUI_COMPAT") == "1"
+
+
+def _has(name):
+    return not _FORCE_COMPAT and hasattr(Adw, name)
+
+
+class _CompatSwitchRow(Adw.ActionRow):
+    """Adw.SwitchRow stand-in: a row with a switch, same "active" property."""
+    __gtype_name__ = "AirplayCompatSwitchRow"
+    active = GObject.Property(type=bool, default=False)
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.add_suffix(self._switch)
+        self.set_activatable_widget(self._switch)
+        self._switch.bind_property(
+            "active", self, "active",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+
+    def get_active(self):
+        return self.active
+
+    def set_active(self, value):
+        if self.active != bool(value):
+            self.active = bool(value)
+
+
+class _CompatEntryRow(Adw.ActionRow):
+    """Adw.EntryRow / PasswordEntryRow stand-in: a row with a text field."""
+    __gtype_name__ = "AirplayCompatEntryRow"
+
+    def __init__(self, title="", password=False):
+        super().__init__(title=title)
+        if password:
+            self._entry = Gtk.PasswordEntry(show_peek_icon=True)
+        else:
+            self._entry = Gtk.Entry()
+        self._entry.set_hexpand(True)
+        self._entry.set_valign(Gtk.Align.CENTER)
+        self.add_suffix(self._entry)
+
+    def get_text(self):
+        return self._entry.get_text()
+
+    def set_text(self, text):
+        self._entry.set_text(text)
+
+    def grab_focus(self):
+        return self._entry.grab_focus()
+
+
+class _CompatBanner(Gtk.Revealer):
+    """Adw.Banner stand-in: a message strip under the header bar."""
+    __gtype_name__ = "AirplayCompatBanner"
+
+    def __init__(self, title=""):
+        super().__init__()
+        self._label = Gtk.Label(label=title, wrap=True, margin_top=8,
+                                margin_bottom=8, margin_start=12, margin_end=12)
+        self._label.add_css_class("heading")
+        box = Gtk.Box()
+        box.add_css_class("card")
+        box.append(self._label)
+        self._label.set_hexpand(True)
+        self.set_child(box)
+
+    def set_title(self, title):
+        self._label.set_text(title)
+
+    def set_revealed(self, revealed):
+        self.set_reveal_child(revealed)
+
+
+def SwitchRow(**kw):
+    return Adw.SwitchRow(**kw) if _has("SwitchRow") else _CompatSwitchRow(**kw)
+
+
+def EntryRow(title):
+    return Adw.EntryRow(title=title) if _has("EntryRow") else _CompatEntryRow(title)
+
+
+def PasswordEntryRow(title):
+    if _has("PasswordEntryRow"):
+        return Adw.PasswordEntryRow(title=title)
+    return _CompatEntryRow(title, password=True)
+
+
+def Banner(title=""):
+    return Adw.Banner(title=title) if _has("Banner") else _CompatBanner(title)
+
+
+class _CompatToolbarView(Gtk.Box):
+    """Adw.ToolbarView stand-in: bars stacked above the content."""
+    __gtype_name__ = "AirplayCompatToolbarView"
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self._content = None
+
+    def add_top_bar(self, widget):
+        if self._content is not None:
+            self.insert_child_after(widget, self._content.get_prev_sibling())
+        else:
+            self.append(widget)
+
+    def set_content(self, widget):
+        widget.set_vexpand(True)
+        self.append(widget)
+        self._content = widget
+
+
+def ToolbarView():
+    return Adw.ToolbarView() if _has("ToolbarView") else _CompatToolbarView()
+
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.10.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.11.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -168,172 +290,82 @@ def redact_argv(argv):
     return out
 
 
+def on_text_changed(row, callback):
+    """Connect to a text row's "changed" signal, real or stand-in."""
+    target = row._entry if isinstance(row, _CompatEntryRow) else row
+    target.connect("changed", callback)
+
+
+def add_page(stack, child, name, title, icon):
+    """Adw.ViewStack.add_titled_with_icon needs libadwaita 1.2."""
+    page = stack.add_titled(child, name, title)
+    page.set_icon_name(icon)
+    return page
+
+
+WHO = {
+    "anyone":   ("Anyone on my network", "Fine for home Wi-Fi"),
+    "password": ("Only with a password", "Devices must enter the password below"),
+}
+
+
+def _row_button(label):
+    btn = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+    return btn
+
+
 class ReceiverWindow(Adw.ApplicationWindow):
+    """Two tabs: Receiver (status, AirPlay and picture settings, activity log)
+    and Start at login (the optional background service). Only stock
+    libadwaita widgets and style classes, so light and dark styles both follow
+    the desktop."""
+
     def __init__(self, app, opts=None):
         super().__init__(application=app, title=APP_NAME)
-        # Tall enough to show every row plus the buttons without resizing.
-        self.set_default_size(600, 1040)
-        self.set_size_request(420, 720)
+        self.set_default_size(620, 860)
+        self.set_size_request(360, 560)
         self.proc = None          # Gio.Subprocess
         self.cancellable = None
         self._log_end = None      # Gtk.TextMark that follows the end of the log
         self._secret = ""         # password of the running session, hidden in the log
         self.opts = opts or NO_LAUNCH_OPTIONS
         self._persist = not has_launch_options(self.opts)
-
-        toolbar = Adw.ToolbarView()
-        header = Adw.HeaderBar()
-        header.set_title_widget(
-            Adw.WindowTitle(title=APP_NAME, subtitle=f"v{APP_VERSION}"))
-        toolbar.add_top_bar(header)
-        self.set_content(toolbar)
-
-        page = Adw.PreferencesPage()
-        toolbar.set_content(page)
-
-        # ---- Settings group ------------------------------------------------
-        grp = Adw.PreferencesGroup(title="Receiver settings")
-        page.add(grp)
-
-        self.name_row = Adw.EntryRow(title="Display name (shown on your devices)")
-        # Default to a neutral name, NOT the computer's hostname.
-        self.name_row.set_text("AirPlay")
-        grp.add(self.name_row)
-
-        self.mode_row = Adw.ComboRow(title="Mode")
-        model = Gtk.StringList()
-        self._mode_keys = list(PRESETS.keys())
-        for key in self._mode_keys:
-            model.append(PRESETS[key][0])
-        self.mode_row.set_model(model)
-        self.mode_row.set_selected(0)  # open — simplest for a home TV
-        self.mode_row.connect("notify::selected", self._on_mode_changed)
-        grp.add(self.mode_row)
-
-        self.mode_hint = Adw.ActionRow()
-        self.mode_hint.add_css_class("dim-label")
-        grp.add(self.mode_hint)
-
-        # A fixed password. Required in "Password required" mode; in any other
-        # mode, setting one here also makes devices enter it. Blank = no password.
-        self.pw_row = Adw.PasswordEntryRow(
-            title="Password (devices must enter this)")
-        grp.add(self.pw_row)
-
-        self.sink_row = Adw.ComboRow(title="Video output")
-        sink_model = Gtk.StringList()
-        self._sink_keys = list(SINKS.keys())
-        for key in self._sink_keys:
-            sink_model.append(SINKS[key][0])
-        self.sink_row.set_model(sink_model)
-        self.sink_row.set_selected(0)  # x11 — movable/resizable on COSMIC
-        self.sink_row.set_subtitle("Resizable window; press F11 in it for fullscreen")
-        grp.add(self.sink_row)
-
-        self.fps_row = Adw.ComboRow(title="Frame rate")
-        fps_model = Gtk.StringList()
-        self._fps_keys = list(FPS.keys())
-        for key in self._fps_keys:
-            fps_model.append(FPS[key][0])
-        self.fps_row.set_model(fps_model)
-        self.fps_row.set_selected(0)  # 60 fps
-        self.fps_row.set_subtitle("Maximum; your device sends fewer frames when the screen is still")
-        grp.add(self.fps_row)
-
-        # uxplay -reset: how long a device may go silent (no reply to the
-        # receiver's clock checks) before the session is dropped.
-        self.reset_row = Adw.ComboRow(title="Connection timeout")
-        reset_model = Gtk.StringList()
-        self._reset_keys = list(RESET.keys())
-        for key in self._reset_keys:
-            reset_model.append(RESET[key][0])
-        self.reset_row.set_model(reset_model)
-        self.reset_row.set_selected(0)  # 60 s
-        self.reset_row.connect("notify::selected", self._on_reset_changed)
-        self._on_reset_changed(self.reset_row, None)
-        grp.add(self.reset_row)
-
-        # uxplay -vsync no: show each mirrored frame as soon as it is decoded
-        # instead of holding it until its timestamp (audio/video sync). On Wi-Fi
-        # that timestamp wait adds lag and makes late frames stutter or drop.
-        self.lowlat_row = Adw.SwitchRow(
-            title="Low-latency mirroring",
-            subtitle="Faster, smoother screen mirroring; lip sync may be slightly looser")
-        self.lowlat_row.set_active(True)
-        grp.add(self.lowlat_row)
-
-        # UxPlay has native fullscreen on its X11 video window (the default
-        # "Resizable window" output): press F11 or left-Alt+Enter in the window.
-        # This is far more reliable than driving the compositor ourselves.
-        keys_row = Adw.ActionRow(
-            title="TV / fullscreen",
-            subtitle="In the video window:  double-click,  or press  F11  /  left-Alt + Enter",
-        )
-        keys_row.add_css_class("dim-label")
-        grp.add(keys_row)
-
-        # ---- Start / stop --------------------------------------------------
-        btn_grp = Adw.PreferencesGroup()
-        page.add(btn_grp)
-        box = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, margin_top=6, margin_bottom=6)
-        self.start_btn = Gtk.Button(label="Start receiver")
-        self.start_btn.add_css_class("suggested-action")
-        self.start_btn.add_css_class("pill")
-        self.start_btn.connect("clicked", self._on_start)
-        self.stop_btn = Gtk.Button(label="Stop")
-        self.stop_btn.add_css_class("destructive-action")
-        self.stop_btn.add_css_class("pill")
-        self.stop_btn.set_sensitive(False)
-        self.stop_btn.connect("clicked", self._on_stop)
-        box.append(self.start_btn)
-        box.append(self.stop_btn)
-        btn_grp.add(box)
-
-        # ---- Start at login (optional background service) -------------------
-        svc_grp = Adw.PreferencesGroup(
-            title="Start at login",
-            description="Optional. Runs the receiver in the background every time "
-                        "you log in, using the settings above. Turn it off to "
-                        "remove the startup service.")
-        page.add(svc_grp)
-        self.svc_row = Adw.SwitchRow(
-            title="Run as a startup service",
-            subtitle="Start receiving automatically when you log in")
-        svc_grp.add(self.svc_row)
-        self.svc_fs_row = Adw.SwitchRow(
-            title="Open the mirror fullscreen",
-            subtitle="For a TV: the picture fills the screen when a device connects")
-        self.svc_fs_row.set_active(service_load_fullscreen())
-        self.svc_fs_row.connect("notify::active", self._on_service_fullscreen)
-        svc_grp.add(self.svc_fs_row)
-        self.svc_state_row = Adw.ActionRow(title="Background receiver")
-        self.svc_btn = Gtk.Button(valign=Gtk.Align.CENTER)
-        self.svc_btn.connect("clicked", self._on_service_button)
-        self.svc_state_row.add_suffix(self.svc_btn)
-        svc_grp.add(self.svc_state_row)
         self._svc_busy = False
         self._svc_enabled = False
         self._svc_active = False
-        self.svc_row.connect("notify::active", self._on_service_toggled)
+        self._svc_timer = None
 
-        # ---- PIN banner ----------------------------------------------------
-        self.pin_banner = Adw.Banner(title="")
+        toolbar = ToolbarView()
+        self.set_content(toolbar)
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
+
+        self.stack = Adw.ViewStack()
+        switcher = Adw.ViewSwitcher(stack=self.stack,
+                                    policy=Adw.ViewSwitcherPolicy.WIDE)
+        header.set_title_widget(switcher)
+
+        menu = Gio.Menu()
+        menu.append("About AirPlay Receiver", "win.about")
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
+                                  tooltip_text="Main menu")
+        header.pack_end(menu_btn)
+        about = Gio.SimpleAction.new("about", None)
+        about.connect("activate", self._on_about)
+        self.add_action(about)
+
+        # Messages: the pairing PIN, a missing password, service errors.
+        self.pin_banner = Banner("")
         self.pin_banner.set_revealed(False)
         toolbar.add_top_bar(self.pin_banner)
+        toolbar.set_content(self.stack)
 
-        # ---- Log view ------------------------------------------------------
-        log_grp = Adw.PreferencesGroup(title="Activity")
-        page.add(log_grp)
-        self.log = Gtk.TextView(editable=False, cursor_visible=False, monospace=True)
-        self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        scroller = Gtk.ScrolledWindow(min_content_height=150, vexpand=True)
-        scroller.set_child(self.log)
-        scroller.add_css_class("card")
-        log_grp.add(scroller)
+        self._build_receiver_page()
+        self._build_startup_page()
 
         self._apply_settings(load_settings())
         self._apply_launch_options()
-        self._on_mode_changed(self.mode_row, None)
+        self._update_rows()
         self._append(f"{APP_NAME} v{APP_VERSION}\n")
         self.connect("close-request", self._on_close)
         self._refresh_service()
@@ -341,6 +373,149 @@ class ReceiverWindow(Adw.ApplicationWindow):
         if self.opts.start:
             # Wait until the window is up so the log shows uxplay's output.
             GLib.idle_add(self._autostart)
+
+    # ---- Receiver tab --------------------------------------------------------
+    def _build_receiver_page(self):
+        page = Adw.PreferencesPage()
+        add_page(self.stack, page, "receiver", "Receiver", "video-display-symbolic")
+
+        # Status card: what's happening, and the one button that matters.
+        status_grp = Adw.PreferencesGroup()
+        page.add(status_grp)
+        card = Gtk.Box(spacing=16, margin_top=0)
+        card.add_css_class("card")
+        inner = Gtk.Box(spacing=16, margin_top=16, margin_bottom=16,
+                        margin_start=18, margin_end=18, hexpand=True)
+        card.append(inner)
+        self.status_icon = Gtk.Image(icon_name="video-display-symbolic", pixel_size=36)
+        self.status_icon.add_css_class("accent")
+        inner.append(self.status_icon)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                        hexpand=True, valign=Gtk.Align.CENTER)
+        self.status_title = Gtk.Label(xalign=0, wrap=True)
+        self.status_title.add_css_class("title-3")
+        self.status_sub = Gtk.Label(xalign=0, wrap=True)
+        self.status_sub.add_css_class("dim-label")
+        texts.append(self.status_title)
+        texts.append(self.status_sub)
+        inner.append(texts)
+        self.main_btn = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.main_btn.add_css_class("pill")
+        self.main_btn.connect("clicked", self._on_main_button)
+        inner.append(self.main_btn)
+        status_grp.add(card)
+
+        # AirPlay: how this receiver appears and who may use it.
+        grp = Adw.PreferencesGroup(title="AirPlay")
+        page.add(grp)
+        self.name_row = EntryRow("Display name (shown on your devices)")
+        self.name_row.set_text("AirPlay")   # neutral default, not the hostname
+        on_text_changed(self.name_row, lambda *_: self._update_status())
+        grp.add(self.name_row)
+
+        self.who_row = Adw.ComboRow(title="Who can connect")
+        self._who_keys = list(WHO.keys())
+        who_model = Gtk.StringList()
+        for key in self._who_keys:
+            who_model.append(WHO[key][0])
+        self.who_row.set_model(who_model)
+        self.who_row.connect("notify::selected", lambda *_: self._update_rows())
+        grp.add(self.who_row)
+
+        # A fixed password (uxplay -pw), checked on every new device. We don't
+        # use uxplay's -pin: it pairs once and never asks again.
+        self.pw_row = PasswordEntryRow("Password")
+        grp.add(self.pw_row)
+
+        self.audio_row = SwitchRow(
+            title="Audio only",
+            subtitle="Play sound through this PC's speakers, with no video window")
+        self.audio_row.connect("notify::active", lambda *_: self._update_rows())
+        grp.add(self.audio_row)
+
+        # Picture: the options people change; the rest under Advanced.
+        pic = Adw.PreferencesGroup(title="Picture")
+        page.add(pic)
+        self.fs_row = SwitchRow(
+            title="Open fullscreen",
+            subtitle="Fill the screen when a device connects. Double-click the "
+                     "picture or press F11 to switch")
+        pic.add(self.fs_row)
+        # uxplay -vsync no: show each frame as soon as it is decoded.
+        self.lowlat_row = SwitchRow(
+            title="Low latency",
+            subtitle="Smoother mirroring; lip sync slightly looser")
+        self.lowlat_row.set_active(True)
+        pic.add(self.lowlat_row)
+
+        self.adv_row = Adw.ExpanderRow(title="Advanced")
+        pic.add(self.adv_row)
+        self.sink_row = self._combo("Video output", SINKS, "_sink_keys")
+        self.sink_row.set_subtitle("Resizable window works best for fullscreen")
+        self.adv_row.add_row(self.sink_row)
+        self.fps_row = self._combo("Frame rate", FPS, "_fps_keys")
+        self.fps_row.set_subtitle("Your device sends fewer frames when the screen is still")
+        self.adv_row.add_row(self.fps_row)
+        # uxplay -reset: how long a device may go quiet before it's dropped.
+        self.reset_row = self._combo("Connection timeout", RESET, "_reset_keys")
+        self.adv_row.add_row(self.reset_row)
+        for row in (self.sink_row, self.fps_row, self.reset_row):
+            row.connect("notify::selected", lambda *_: self._update_rows())
+
+        # Activity log, folded away until wanted.
+        log_grp = Adw.PreferencesGroup()
+        page.add(log_grp)
+        self.log_row = Adw.ExpanderRow(title="Activity log")
+        log_grp.add(self.log_row)
+        self.log = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                                top_margin=8, bottom_margin=8, left_margin=10,
+                                right_margin=10)
+        self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        scroller = Gtk.ScrolledWindow(min_content_height=220)
+        scroller.set_child(self.log)
+        self.log_row.add_row(scroller)
+
+    def _combo(self, title, table, keys_attr):
+        row = Adw.ComboRow(title=title)
+        keys = list(table.keys())
+        setattr(self, keys_attr, keys)
+        model = Gtk.StringList()
+        for key in keys:
+            model.append(table[key][0])
+        row.set_model(model)
+        row.set_selected(0)
+        return row
+
+    # ---- Start at login tab --------------------------------------------------
+    def _build_startup_page(self):
+        page = Adw.PreferencesPage()
+        add_page(self.stack, page, "startup", "Start at login", "system-shutdown-symbolic")
+        grp = Adw.PreferencesGroup(
+            description="Keep the receiver ready, like an Apple TV. It runs in the "
+                        "background each time you log in, with the settings on the "
+                        "Receiver tab. Nothing is set up until you turn it on.")
+        page.add(grp)
+        self.svc_row = SwitchRow(title="Start at login",
+                                 subtitle="Run the receiver in the background")
+        self.svc_row.connect("notify::active", self._on_service_toggled)
+        grp.add(self.svc_row)
+        self.svc_state_row = Adw.ActionRow(title="Background receiver")
+        self.svc_btn = _row_button("Start now")
+        self.svc_btn.connect("clicked", self._on_service_button)
+        self.svc_state_row.add_suffix(self.svc_btn)
+        grp.add(self.svc_state_row)
+        self.svc_log_row = Adw.ActionRow(
+            title="Log", subtitle="See what the background receiver has been doing")
+        self.svc_log_btn = _row_button("Show")
+        self.svc_log_btn.connect("clicked", self._on_service_log)
+        self.svc_log_row.add_suffix(self.svc_log_btn)
+        grp.add(self.svc_log_row)
+
+        note = Adw.PreferencesGroup(
+            description="Turning it off stops the background receiver and removes "
+                        "the startup entry. You can also switch it off in your "
+                        "desktop's Startup Applications settings.")
+        page.add(note)
 
     # ---- settings ----------------------------------------------------------
     # Choices are saved by key (e.g. "x11"), not list position, so reordering
@@ -350,23 +525,42 @@ class ReceiverWindow(Adw.ApplicationWindow):
         if key in keys:
             row.set_selected(keys.index(key))
 
+    def _set_mode(self, mode, require_password=False):
+        self.audio_row.set_active(mode == "audio")
+        locked = mode == "locked" or (mode == "audio" and require_password)
+        self.who_row.set_selected(self._who_keys.index("password" if locked else "anyone"))
+
+    def _mode(self):
+        """The mode the CLI and service know: open, locked or audio."""
+        if self.audio_row.get_active():
+            return "audio"
+        return "locked" if self._wants_password() else "open"
+
+    def _wants_password(self):
+        return self._who_keys[self.who_row.get_selected()] == "password"
+
     def _apply_settings(self, s):
         name = s.get("name")
         if isinstance(name, str) and name.strip():
             self.name_row.set_text(name.strip())
-        self._select_key(self.mode_row, self._mode_keys, s.get("mode"))
+        if s.get("mode") in PRESETS:
+            self._set_mode(s["mode"], s.get("require_password") is True)
         self._select_key(self.sink_row, self._sink_keys, s.get("sink"))
         self._select_key(self.fps_row, self._fps_keys, s.get("fps"))
         self._select_key(self.reset_row, self._reset_keys, s.get("reset"))
         if isinstance(s.get("low_latency"), bool):
             self.lowlat_row.set_active(s["low_latency"])
+        fs = s.get("fullscreen")
+        self.fs_row.set_active(fs if isinstance(fs, bool) else service_load_fullscreen())
 
     def _apply_launch_options(self):
         o = self.opts
         if o.mode:
-            self._select_key(self.mode_row, self._mode_keys, o.mode)
+            self._set_mode(o.mode)
         if o.low_latency is not None:
             self.lowlat_row.set_active(o.low_latency)
+        if o.fullscreen:
+            self.fs_row.set_active(True)
 
     def relaunch(self, opts):
         """Apply a later launch's options (e.g. Quick Start clicked while the
@@ -387,17 +581,22 @@ class ReceiverWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._autostart)
 
     def _autostart(self):
-        self._on_start(None)
+        self._on_start()
         return GLib.SOURCE_REMOVE
+
+    def _name(self):
+        return self.name_row.get_text().strip() or "AirPlay"
 
     def _current_settings(self):
         return {
-            "name": self.name_row.get_text().strip() or "AirPlay",
-            "mode": self._mode_keys[self.mode_row.get_selected()],
+            "name": self._name(),
+            "mode": self._mode(),
+            "require_password": self._wants_password(),
             "sink": self._sink_keys[self.sink_row.get_selected()],
             "fps": self._fps_keys[self.fps_row.get_selected()],
             "reset": self._reset_keys[self.reset_row.get_selected()],
             "low_latency": self.lowlat_row.get_active(),
+            "fullscreen": self.fs_row.get_active(),
         }
 
     def _save(self):
@@ -406,18 +605,58 @@ class ReceiverWindow(Adw.ApplicationWindow):
         save_settings(self._current_settings())
 
     # ---- helpers -----------------------------------------------------------
-    def _on_mode_changed(self, row, _):
-        key = self._mode_keys[row.get_selected()]
-        self.mode_hint.set_title(PRESETS[key][1])
-        if hasattr(self, "fps_row"):
-            self.fps_row.set_sensitive(key != "audio")
-        if hasattr(self, "lowlat_row"):
-            self.lowlat_row.set_sensitive(key != "audio")
+    def _update_rows(self):
+        who = self._who_keys[self.who_row.get_selected()]
+        self.who_row.set_subtitle(WHO[who][1])
+        self.pw_row.set_visible(who == "password")
+        video = not self.audio_row.get_active()
+        for row in (self.fs_row, self.lowlat_row, self.adv_row):
+            row.set_sensitive(video)
+        reset = self._reset_keys[self.reset_row.get_selected()]
+        self.reset_row.set_subtitle(RESET[reset][1])
+        self.adv_row.set_subtitle(" · ".join((
+            FPS[self._fps_keys[self.fps_row.get_selected()]][0].split(" —")[0],
+            SINKS[self._sink_keys[self.sink_row.get_selected()]][0].split(" (")[0],
+            RESET[reset][0].split(" (")[0] + " timeout")))
+        self._update_status()
 
-    def _on_reset_changed(self, row, _):
-        key = self._reset_keys[row.get_selected()]
-        row.set_subtitle("How long your device can go silent before it's "
-                         "disconnected. " + RESET[key][1])
+    def _update_status(self):
+        name = self._name()
+        btn = self.main_btn
+        for cls in ("suggested-action", "destructive-action"):
+            btn.remove_css_class(cls)
+        if self.proc is not None:
+            self.status_title.set_label("Receiving")
+            self.status_sub.set_label(f"On your device, choose “{name}” in Screen Mirroring")
+            btn.set_label("Stop")
+            btn.add_css_class("destructive-action")
+            self.log_row.set_subtitle("Receiver running")
+        elif self._svc_active:
+            self.status_title.set_label("Running in the background")
+            self.status_sub.set_label("Started at login. Stop it to change settings here")
+            btn.set_label("Stop")
+            btn.add_css_class("destructive-action")
+            self.log_row.set_subtitle("Receiver stopped")
+        else:
+            self.status_title.set_label("Ready to start")
+            self.status_sub.set_label(f"Your devices will see “{name}”")
+            btn.set_label("Start")
+            btn.add_css_class("suggested-action")
+            self.log_row.set_subtitle("Receiver stopped")
+
+    def _on_main_button(self, _btn):
+        if self.proc is not None:
+            self._on_stop()
+        elif self._svc_active:
+            ok, msg = run_helper("stop")
+            self._append("Background receiver stopped.\n" if ok else f"{msg}\n")
+            self._refresh_service()
+        else:
+            self._on_start()
+
+    def _show_message(self, msg):
+        self.pin_banner.set_title(msg)
+        self.pin_banner.set_revealed(True)
 
     def _append(self, text):
         buf = self.log.get_buffer()
@@ -434,46 +673,46 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.log.scroll_mark_onscreen(self._log_end)
         m = PIN_RE.search(text)
         if m:
-            self._show_pin(m.group(1))
-
-    def _show_pin(self, pin):
-        self.pin_banner.set_title(f"Enter this PIN on your device:  {pin}")
-        self.pin_banner.set_revealed(True)
+            self._show_message(f"Enter this PIN on your device:  {m.group(1)}")
 
     def _build_argv(self):
-        key = self._mode_keys[self.mode_row.get_selected()]
         # -nh stops uxplay appending "@hostname" to the name on your devices.
-        argv = ["uxplay", "-n", self.name_row.get_text().strip() or "AirPlay", "-nh"]
-        if key == "audio":
-            # -vs 0 = audio only, no video display window (true audio-only mode).
+        argv = ["uxplay", "-n", self._name(), "-nh"]
+        if self.audio_row.get_active():
+            # -vs 0 = audio only, no video display window.
             argv += ["-vs", "0"]
         else:
             argv += SINKS[self._sink_keys[self.sink_row.get_selected()]][1]
             argv += FPS[self._fps_keys[self.fps_row.get_selected()]][1]
             if self.lowlat_row.get_active():
                 argv += ["-vsync", "no"]
-            if self.opts.fullscreen:
+            if self.fs_row.get_active():
                 # -fs: open the video window fullscreen (double-click / F11 to leave).
                 argv += ["-fs"]
-        preset_args = list(PRESETS[key][2])
-        # Access control is password-based (-pw = digest auth, enforced on every
-        # new device). We do NOT use uxplay's -pin: that is "pair once, then the
-        # device is remembered" and does not re-prompt, so it isn't real access
-        # control. A password is required in "locked" mode and optional elsewhere.
         password = self.pw_row.get_text().strip()
-        if key == "locked" or password:
-            if password:
-                preset_args += ["-pw", password]
-        argv += preset_args
-        # -reset: drop the session only after this many seconds of silence from
-        # the device. uxplay's default of 15 s kicks people off on brief Wi-Fi stalls.
+        if self._wants_password() and password:
+            argv += ["-pw", password]
+        # -reset: drop the session only after this many seconds of silence.
         argv += ["-reset", self._reset_keys[self.reset_row.get_selected()]]
         return argv
 
     def _needs_password(self):
-        """True if the chosen mode requires a password that isn't set yet."""
-        key = self._mode_keys[self.mode_row.get_selected()]
-        return key == "locked" and not self.pw_row.get_text().strip()
+        """True if a password is required but not set yet."""
+        return self._wants_password() and not self.pw_row.get_text().strip()
+
+    def _ask_for_password(self):
+        self.stack.set_visible_child_name("receiver")
+        self._show_message('Enter a password, or set "Who can connect" to anyone.')
+        self.pw_row.grab_focus()
+
+    def _on_about(self, *_):
+        dlg = Gtk.AboutDialog(transient_for=self, modal=True,
+                              program_name=APP_NAME, version=APP_VERSION,
+                              logo_icon_name="airplay-receiver",
+                              comments="Mirror your iPhone, iPad or Mac to this computer.",
+                              website="https://github.com/crash101g/airplay-receiver",
+                              license_type=Gtk.License.GPL_3_0)
+        dlg.present()
 
     # ---- startup service -----------------------------------------------------
     def _service_state(self):
@@ -483,10 +722,10 @@ class ReceiverWindow(Adw.ApplicationWindow):
 
     def _refresh_service(self):
         if service_helper() is None:
-            for w in (self.svc_row, self.svc_fs_row, self.svc_state_row):
+            for w in (self.svc_row, self.svc_state_row, self.svc_log_row):
                 w.set_sensitive(False)
             self.svc_state_row.set_subtitle("Not available: airplay-receiver-service is not installed")
-            self.svc_btn.set_visible(False)
+            self._update_status()
             return
         enabled, active = self._service_state()
         self._svc_enabled, self._svc_active = enabled, active
@@ -494,7 +733,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.svc_row.set_active(enabled)
         self._svc_busy = False
         if active:
-            self.svc_state_row.set_subtitle("Running in the background")
+            self.svc_state_row.set_subtitle("Running now")
             self.svc_btn.set_label("Stop")
         else:
             self.svc_state_row.set_subtitle(
@@ -502,6 +741,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self.svc_btn.set_label("Start now")
         # Only one receiver at a time: they'd fight over the AirPlay ports.
         self.svc_btn.set_sensitive(active or self.proc is None)
+        self._update_status()
 
     def _poll_service(self):
         # Pick up changes made elsewhere (terminal, desktop Startup Applications).
@@ -509,48 +749,43 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self._refresh_service()
         return GLib.SOURCE_CONTINUE
 
-    def _service_error(self, msg):
-        self.pin_banner.set_title(msg)
-        self.pin_banner.set_revealed(True)
-        self._append(msg + "\n")
-
     def _store_service_password(self):
         """The background service can't ask for a password, so keep it in a
         private file (0600) when one is needed. Returns False if missing."""
         password = self.pw_row.get_text().strip()
-        if password:
+        if self._wants_password():
+            if not password:
+                return False
             ok, msg = run_helper("set-password", stdin=password + "\n")
             if not ok:
-                self._service_error(f"Could not save the service password: {msg}")
+                self._show_message(f"Could not save the service password: {msg}")
             return ok
         run_helper("clear-password")
-        return not self._needs_password()
+        return True
 
     def _on_service_toggled(self, row, _):
         if self._svc_busy or row.get_active() == self._svc_enabled:
             return
         if row.get_active():
             if not self._store_service_password():
-                self._service_error('"Password required" mode: enter the password '
-                                    'above first, then turn this on.')
                 self._refresh_service()
-                self.pw_row.grab_focus()
+                self._ask_for_password()
                 return
             # The service reads the saved settings, so save what's on screen.
             save_settings(self._current_settings())
             ok, msg = run_helper("enable")
-            self._append(("Startup service enabled: the receiver will start in "
-                          "the background at login.\n") if ok
-                         else f"Could not enable the startup service: {msg}\n")
+            self._append(("Start at login turned on: the receiver will start in "
+                          "the background when you log in.\n") if ok
+                         else f"Could not turn on start at login: {msg}\n")
+            if not ok:
+                self._show_message(f"Could not turn on start at login: {msg}")
         else:
             ok, msg = run_helper("disable")
-            run_helper("clear-password")
-            self._append("Startup service removed.\n" if ok
-                         else f"Could not remove the startup service: {msg}\n")
+            self._append("Start at login turned off and removed.\n" if ok
+                         else f"Could not turn off start at login: {msg}\n")
+            if not ok:
+                self._show_message(f"Could not turn off start at login: {msg}")
         self._refresh_service()
-
-    def _on_service_fullscreen(self, row, _):
-        run_helper("set-fullscreen", "on" if row.get_active() else "off")
 
     def _on_service_button(self, _btn):
         if self._svc_active:
@@ -560,23 +795,46 @@ class ReceiverWindow(Adw.ApplicationWindow):
             if self.proc is not None:
                 return
             if not self._store_service_password():
-                self._service_error('Enter a password above first, or switch to "Open".')
-                self.pw_row.grab_focus()
+                self._ask_for_password()
                 return
             save_settings(self._current_settings())
             ok, msg = run_helper("start")
             self._append("Background receiver started (you can close this window).\n"
                          if ok else f"Could not start the background receiver: {msg}\n")
+            if not ok:
+                self._show_message(f"Could not start the background receiver: {msg}")
         self._refresh_service()
 
+    def _on_service_log(self, _btn):
+        try:
+            r = subprocess.run(["journalctl", "--user", "-u", SERVICE_UNIT, "-n", "300",
+                                "--no-pager", "-o", "short"],
+                               capture_output=True, text=True, timeout=10)
+            text = (r.stdout or r.stderr).strip() or "No log yet."
+        except (OSError, subprocess.TimeoutExpired) as e:
+            text = f"Could not read the log: {e}"
+        win = Adw.Window(transient_for=self, modal=True, title="Background receiver log",
+                         default_width=640, default_height=480)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(Adw.HeaderBar())
+        view = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                            top_margin=8, bottom_margin=8, left_margin=10, right_margin=10)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.get_buffer().set_text(text)
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_child(view)
+        box.append(sc)
+        win.set_content(box)
+        win.present()
+        GLib.idle_add(lambda: sc.get_vadjustment().set_value(
+            sc.get_vadjustment().get_upper()) or GLib.SOURCE_REMOVE)
+
     # ---- process control ---------------------------------------------------
-    def _on_start(self, _btn):
+    def _on_start(self, *_):
         if self.proc is not None:
             return
         if self._needs_password():
-            self.pin_banner.set_title('Enter a password above first, or switch to "Open".')
-            self.pin_banner.set_revealed(True)
-            self.pw_row.grab_focus()
+            self._ask_for_password()
             return
         if self._svc_active or run_helper("is-active", timeout=5)[0]:
             # Both would need the same AirPlay ports: hand over to this window.
@@ -597,7 +855,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         setpriv = GLib.find_program_in_path("setpriv")
         if setpriv:
             argv = [setpriv, "--pdeathsig", "TERM"] + argv
-        self._secret = self.pw_row.get_text().strip()
+        self._secret = self.pw_row.get_text().strip() if self._wants_password() else ""
         # Never echo the password: the log may be on a TV in plain view.
         self._append("$ " + " ".join(shlex.quote(a) for a in redact_argv(argv)) + "\n")
         try:
@@ -607,14 +865,14 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self.proc = launcher.spawnv(argv)
         except GLib.Error as e:
             self._append(f"failed to start uxplay: {e.message}\n")
+            self._show_message(f"Could not start the receiver: {e.message}")
             self.proc = None
             return
         self.pin_banner.set_revealed(False)
-        self.start_btn.set_sensitive(False)
-        self.stop_btn.set_sensitive(True)
         self._refresh_service()
-        self._append("Tip: in the video window, double-click (or press F11 / "
-                     "left-Alt+Enter) for fullscreen.\n")
+        if not self.audio_row.get_active():
+            self._append("Tip: in the video window, double-click (or press F11 / "
+                         "left-Alt+Enter) for fullscreen.\n")
         self.cancellable = Gio.Cancellable()
         stream = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
         self._read_line(stream)
@@ -639,8 +897,6 @@ class ReceiverWindow(Adw.ApplicationWindow):
     def _on_proc_exit(self, proc, _result):
         self._append("— receiver stopped —\n")
         self.proc = None
-        self.start_btn.set_sensitive(True)
-        self.stop_btn.set_sensitive(False)
         self.pin_banner.set_revealed(False)
         self._refresh_service()
 
