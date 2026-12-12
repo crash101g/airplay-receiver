@@ -32,7 +32,7 @@
 #
 set -euo pipefail
 
-VERSION="1.10.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.11.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -153,7 +153,9 @@ sink = {"x11": "xvimagesink", "wayland": "waylandsink", "auto": ""}.get(s.get("s
 fps = s.get("fps") if s.get("fps") in ("30", "60") else "60"
 lowlat = "0" if s.get("low_latency") is False else "1"
 reset = s.get("reset") if isinstance(s.get("reset"), str) and s["reset"].isdigit() else "60"
-fullscreen = "1" if svc.get("fullscreen") is True else "0"
+# "Open fullscreen" lives in the app's settings; service.json is the older place.
+fs = s.get("fullscreen") if isinstance(s.get("fullscreen"), bool) else svc.get("fullscreen")
+fullscreen = "1" if fs is True else "0"
 for k, v in (("name", name), ("mode", mode), ("sink", sink), ("fps", fps),
              ("lowlat", lowlat), ("reset", reset), ("fullscreen", fullscreen)):
     print(f"{k}={shlex.quote(v)}")
@@ -268,8 +270,23 @@ cmd_set_fullscreen() {
   local v
   case "${1:-}" in on|1|true) v=true ;; off|0|false) v=false ;; *) die "usage: set-fullscreen on|off" ;; esac
   install -d "$APP_DIR"
-  printf '{\n  "fullscreen": %s\n}\n' "$v" > "$SVC_CONF.tmp"
-  mv "$SVC_CONF.tmp" "$SVC_CONF"
+  # Same switch as "Open fullscreen" in the app: set it in the app's settings.
+  python3 -I - "$SETTINGS" "$v" <<'PY2'
+import json, os, sys
+path, value = sys.argv[1], sys.argv[2] == "true"
+try:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    if not isinstance(d, dict):
+        d = {}
+except (OSError, ValueError):
+    d = {}
+d["fullscreen"] = value
+with open(path + ".tmp", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=2)
+os.replace(path + ".tmp", path)
+PY2
+  rm -f "$SVC_CONF"
 }
 
 case "${1:-status}" in

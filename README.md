@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.10.0-blue)
+![version](https://img.shields.io/badge/version-1.11.0-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -36,13 +36,15 @@ Mirror an **iPhone, iPad, or Mac** screen (with audio) onto your Linux computer 
 
 ## 🖼️ The app
 
-A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME:
+A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME, in your desktop's light or dark style. It has two tabs:
 
-- **Display name** — what shows up on your Apple device
-- **Mode** — *Open* (no password), *Password required*, or *Audio only*
-- **Video output** — a resizable window (recommended) or the Wayland-native sink
-- **Connection timeout** — how long your device can go quiet before it's disconnected (see below)
-- **Start / Stop**, with a live activity log and the fullscreen shortcut right there
+**Receiver**
+- A status card at the top: whether the receiver is running, the name your devices will see, and one **Start** / **Stop** button
+- **AirPlay** — the **Display name**, **Who can connect** (anyone on your network, or only with a password) and **Audio only**
+- **Picture** — **Open fullscreen**, **Low latency**, and under **Advanced**: video output, frame rate and connection timeout (see below)
+- **Activity log**, folded away until you want it
+
+**Start at login** — the optional background service (see below)
 
 ![The app running beside the airplay-receiver command line](docs/images/gui-and-cli.png)
 
@@ -71,6 +73,8 @@ It follows your desktop's light or dark style:
 | Fedora / Arch / openSUSE | ⚙️ Not packaged yet — run from source (see below) |
 | macOS / Windows | ❌ Use upstream [UxPlay](https://github.com/FDH2/UxPlay) directly |
 
+The app and its **Start at login** switch work on every system above. On older releases (Ubuntu 22.04 and Debian 12 ship libadwaita 1.1/1.2) the app uses plain switches and text fields in place of the newer widgets.
+
 Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by-double-click/F11 uses the X11 video window (the default output; works fine under XWayland on Wayland desktops).
 
 **You'll need:** a GStreamer-capable GPU/driver (any normal desktop install has this) and your PC + Apple device on the **same Wi-Fi network**.
@@ -84,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.10.0_all.deb
+sudo apt install ./airplay-receiver_1.11.0_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -140,12 +144,12 @@ A longer timeout only helps when the device goes quiet and then comes back. If y
 
 ### 🚀 Start at login (optional)
 
-Want the receiver always ready, like an Apple TV? In the app, open **Start at login** and turn on **Run as a startup service**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
+Want the receiver always ready, like an Apple TV? In the app, open the **Start at login** tab and turn on **Start at login**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
 
-- **Background receiver** shows whether it's running, with a **Start now** / **Stop** button.
-- **Open the mirror fullscreen** makes the picture fill the screen when a device connects (good for a TV).
-- To remove it, turn **Run as a startup service** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
-- If you press **Start receiver** in the app while the background receiver is running, the app stops the background one first. It starts again at your next login.
+- **Background receiver** shows whether it's running, with a **Start now** / **Stop** button. **Log** shows what it has been doing.
+- **Open fullscreen** on the Receiver tab applies to the background receiver too (good for a TV).
+- To remove it, turn **Start at login** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
+- If you press **Start** in the app while the background receiver is running, the app stops the background one first. It starts again at your next login.
 
 From the terminal:
 
@@ -162,7 +166,7 @@ How it works: everything is per user and needs no `sudo`. Enabling it creates a 
 
 > The receiver needs your desktop session for its video window and your speakers, so it starts when you **log in**, not at boot. For a TV box that should come up by itself, turn on automatic login for your user.
 >
-> **Password required** mode: the app normally never saves your password, but the background service can't ask for one. When you enable it with a password, the password is stored in `~/.config/airplay-receiver/service-password`, readable only by you. Turning the startup service off deletes that file.
+> **Only with a password**: the app normally never saves your password, but the background service can't ask for one. When you enable it with a password, the password is stored in `~/.config/airplay-receiver/service-password`, readable only by you. Turning the startup service off deletes that file.
 
 ### CLI quick reference
 
@@ -183,7 +187,7 @@ airplay-receiver --version
 
 AirPlay receivers are **network servers**. This one is **unauthenticated by default** (anyone on your network can cast), which is convenient at home but not for untrusted networks.
 
-- Use **Password required** mode if others share your network.
+- Set **Who can connect** to **Only with a password** if others share your network.
 - Keep it on a **trusted LAN**; don't expose it to the open internet.
 - Discovery uses **mDNS** (UDP 5353); the control/stream ports are opened by UxPlay.
 
