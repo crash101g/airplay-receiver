@@ -25,7 +25,7 @@
 #   airplay-receiver-service clear-password
 #
 # The service uses the settings saved by the app (name, mode, video output,
-# frame rate, low latency) from ~/.config/airplay-receiver/settings.json.
+# frame rate, low latency, connection timeout) from ~/.config/airplay-receiver/settings.json.
 # The app does not save passwords; for "Password required" mode the service
 # keeps its password in ~/.config/airplay-receiver/service-password, readable
 # only by you (mode 0600).
@@ -132,7 +132,7 @@ EOF
   mv "$AUTOSTART_FILE.tmp" "$AUTOSTART_FILE"
 }
 
-# Print the saved settings as shell assignments: name mode sink fps lowlat fullscreen.
+# Print the saved settings as shell assignments: name mode sink fps lowlat reset fullscreen.
 read_settings() {
   python3 -I - "$SETTINGS" "$SVC_CONF" <<'PY'
 import json, shlex, sys
@@ -152,9 +152,10 @@ mode = s.get("mode") if s.get("mode") in ("open", "locked", "audio") else "open"
 sink = {"x11": "xvimagesink", "wayland": "waylandsink", "auto": ""}.get(s.get("sink"), "xvimagesink")
 fps = s.get("fps") if s.get("fps") in ("30", "60") else "60"
 lowlat = "0" if s.get("low_latency") is False else "1"
+reset = s.get("reset") if isinstance(s.get("reset"), str) and s["reset"].isdigit() else "60"
 fullscreen = "1" if svc.get("fullscreen") is True else "0"
 for k, v in (("name", name), ("mode", mode), ("sink", sink), ("fps", fps),
-             ("lowlat", lowlat), ("fullscreen", fullscreen)):
+             ("lowlat", lowlat), ("reset", reset), ("fullscreen", fullscreen)):
     print(f"{k}={shlex.quote(v)}")
 PY
 }
@@ -163,7 +164,7 @@ PY
 cmd_run() {
   local wrapper; wrapper="$(cli)"
   [ -n "$wrapper" ] || { info "airplay-receiver command not found"; exit $EX_CONFIG; }
-  local name mode sink fps lowlat fullscreen
+  local name mode sink fps lowlat reset fullscreen
   eval "$(read_settings)"
 
   local pw=""
@@ -188,7 +189,7 @@ cmd_run() {
     || { info "uxplay not found on PATH. Run: sudo airplay-build-uxplay"; exit $EX_CONFIG; }
 
   AIRPLAY_NAME="$name" AIRPLAY_SINK="$sink" AIRPLAY_FPS="$fps" \
-  AIRPLAY_LOWLATENCY="$lowlat" exec "$wrapper" "${preset[@]}" "${extra[@]}"
+  AIRPLAY_LOWLATENCY="$lowlat" AIRPLAY_RESET="$reset" exec "$wrapper" "${preset[@]}" "${extra[@]}"
 }
 
 cmd_enable() {

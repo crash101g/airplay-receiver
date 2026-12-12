@@ -52,9 +52,16 @@ FPS = {
     "30": ("30 fps — lighter on CPU and Wi-Fi", ["-fps", "30"]),
 }
 
-# Seconds of silence from the device before uxplay drops the session
-# (uxplay -reset; its own default is 15, 0 = never).
-RESET_SECONDS = 60
+# Connection timeout: seconds of silence from the device before uxplay drops
+# the session (uxplay -reset; its own default is 15, 0 = never). Keys are the
+# seconds, as strings, so the CLI and startup service can read them too.
+RESET = {
+    "60":  ("1 minute (recommended)", "Rides out normal Wi-Fi hiccups"),
+    "15":  ("15 seconds", "Frees the receiver fast when a device leaves: shared rooms"),
+    "180": ("3 minutes", "For weak Wi-Fi, or a phone that moves around the house"),
+    "600": ("10 minutes", "Very patient; a dropped device holds the receiver a long time"),
+    "0":   ("Never", "Not recommended: a lost device leaves a frozen picture until you restart"),
+}
 
 # ---- Saved settings ----------------------------------------------------------
 # Stored per user in the OS's standard config folder. The password is NOT
@@ -233,6 +240,19 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.fps_row.set_subtitle("Maximum; your device sends fewer frames when the screen is still")
         grp.add(self.fps_row)
 
+        # uxplay -reset: how long a device may go silent (no reply to the
+        # receiver's clock checks) before the session is dropped.
+        self.reset_row = Adw.ComboRow(title="Connection timeout")
+        reset_model = Gtk.StringList()
+        self._reset_keys = list(RESET.keys())
+        for key in self._reset_keys:
+            reset_model.append(RESET[key][0])
+        self.reset_row.set_model(reset_model)
+        self.reset_row.set_selected(0)  # 60 s
+        self.reset_row.connect("notify::selected", self._on_reset_changed)
+        self._on_reset_changed(self.reset_row, None)
+        grp.add(self.reset_row)
+
         # uxplay -vsync no: show each mirrored frame as soon as it is decoded
         # instead of holding it until its timestamp (audio/video sync). On Wi-Fi
         # that timestamp wait adds lag and makes late frames stutter or drop.
@@ -337,6 +357,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self._select_key(self.mode_row, self._mode_keys, s.get("mode"))
         self._select_key(self.sink_row, self._sink_keys, s.get("sink"))
         self._select_key(self.fps_row, self._fps_keys, s.get("fps"))
+        self._select_key(self.reset_row, self._reset_keys, s.get("reset"))
         if isinstance(s.get("low_latency"), bool):
             self.lowlat_row.set_active(s["low_latency"])
 
@@ -375,6 +396,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             "mode": self._mode_keys[self.mode_row.get_selected()],
             "sink": self._sink_keys[self.sink_row.get_selected()],
             "fps": self._fps_keys[self.fps_row.get_selected()],
+            "reset": self._reset_keys[self.reset_row.get_selected()],
             "low_latency": self.lowlat_row.get_active(),
         }
 
@@ -391,6 +413,11 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self.fps_row.set_sensitive(key != "audio")
         if hasattr(self, "lowlat_row"):
             self.lowlat_row.set_sensitive(key != "audio")
+
+    def _on_reset_changed(self, row, _):
+        key = self._reset_keys[row.get_selected()]
+        row.set_subtitle("How long your device can go silent before it's "
+                         "disconnected. " + RESET[key][1])
 
     def _append(self, text):
         buf = self.log.get_buffer()
@@ -440,7 +467,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         argv += preset_args
         # -reset: drop the session only after this many seconds of silence from
         # the device. uxplay's default of 15 s kicks people off on brief Wi-Fi stalls.
-        argv += ["-reset", str(RESET_SECONDS)]
+        argv += ["-reset", self._reset_keys[self.reset_row.get_selected()]]
         return argv
 
     def _needs_password(self):

@@ -41,6 +41,7 @@ A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME
 - **Display name** — what shows up on your Apple device
 - **Mode** — *Open* (no password), *Password required*, or *Audio only*
 - **Video output** — a resizable window (recommended) or the Wayland-native sink
+- **Connection timeout** — how long your device can go quiet before it's disconnected (see below)
 - **Start / Stop**, with a live activity log and the fullscreen shortcut right there
 
 ![The app running beside the airplay-receiver command line](docs/images/gui-and-cli.png)
@@ -123,6 +124,20 @@ Or build the engine yourself at any time:
 
 > 📱 A phone held in **portrait** mirrors as a tall, narrow image with black bars — that's correct. Rotate to **landscape** (or play a video) to fill the screen.
 
+### ⏱️ Connection timeout
+
+While you mirror, the receiver checks with your device every few seconds. If the device doesn't answer for the length of the **Connection timeout**, the receiver assumes it's gone and ends the session. That frees the receiver for the next connection.
+
+| Setting | Good for |
+|---|---|
+| **1 minute** (default) | Most homes. Rides out normal Wi-Fi hiccups. |
+| **15 seconds** | Shared rooms (meeting rooms, classrooms) where people take turns. A device that leaves frees the receiver quickly. |
+| **3 minutes** | Weak or busy Wi-Fi, mesh networks, or carrying the phone around the house while it mirrors. |
+| **10 minutes** | Very unreliable networks. A device that's really gone keeps the receiver busy for that long. |
+| **Never** | Not recommended. A lost device leaves a frozen picture until you stop and start the receiver. |
+
+A longer timeout only helps when the device goes quiet and then comes back. If your iPhone ends mirroring itself (for example when you stop it in Control Center), no timeout keeps the session. From the terminal, set it with `AIRPLAY_RESET=<seconds>`.
+
 ### 🚀 Start at login (optional)
 
 Want the receiver always ready, like an Apple TV? In the app, open **Start at login** and turn on **Run as a startup service**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
@@ -197,6 +212,7 @@ From a source install: delete `~/.local/bin/airplay-receiver*`, the `.desktop` f
 | Connects, then `invalid ntp_time` and no video | Old UxPlay — run `sudo airplay-build-uxplay` to install the current engine |
 | Mirror window won't go fullscreen | Use the **Resizable window (X11)** output; then **double-click** / **F11** |
 | Picture is a narrow strip | Portrait phone — rotate to landscape |
+| Mirroring drops after a while on its own | Raise **Connection timeout** to 3 minutes, and check the Activity log around the drop |
 | Startup service doesn't start at login | `airplay-receiver service status`, then `airplay-receiver service logs`. Check that the entry is on in your desktop's Startup Applications |
 | `Fontconfig error … out of memory` on launch | Harmless system warning; `fc-cache -rf` clears it |
 
