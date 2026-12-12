@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+#
+# airplay-receiver-service — run the AirPlay receiver in the background at login.
+#
+# Optional. Nothing here is set up until you run "enable" (or flip the
+# "Start at login" switch in the app). Everything is per user, no sudo:
+#
+#   ~/.config/systemd/user/airplay-receiver.service      the background service
+#   ~/.config/autostart/airplay-receiver-service.desktop starts it at each login
+#
+# Why both: the receiver needs your desktop session (its video window and your
+# speakers), so it can't run before you log in. Every supported desktop
+# (GNOME on Ubuntu 24.04/26.04, Cinnamon on Linux Mint 22, COSMIC on
+# Pop!_OS 24.04/26.04) runs XDG autostart entries at login. The entry hands
+# the session's display variables to systemd and starts the service, which
+# then restarts the receiver if it crashes and keeps its log in the journal.
+#
+# Usage:
+#   airplay-receiver-service enable [--now]  # start at every login (--now: also start now)
+#   airplay-receiver-service disable         # stop it and remove the startup service
+#   airplay-receiver-service start|stop|restart
+#   airplay-receiver-service status          # enabled? running?
+#   airplay-receiver-service logs            # follow the receiver's log
+#   airplay-receiver-service set-password    # read a password from stdin, for "Password required"
+#   airplay-receiver-service clear-password
+#
+# The service uses the settings saved by the app (name, mode, video output,
+# frame rate, low latency) from ~/.config/airplay-receiver/settings.json.
+# The app does not save passwords; for "Password required" mode the service
+# keeps its password in ~/.config/airplay-receiver/service-password, readable
+# only by you (mode 0600).
+#
+set -euo pipefail
+
+VERSION="1.10.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+
+UNIT="airplay-receiver.service"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+APP_DIR="$CONF_DIR/airplay-receiver"
+SETTINGS="$APP_DIR/settings.json"
+SECRET="$APP_DIR/service-password"
+SVC_CONF="$APP_DIR/service.json"
+UNIT_DIR="$CONF_DIR/systemd/user"
+UNIT_FILE="$UNIT_DIR/$UNIT"
+AUTOSTART_DIR="$CONF_DIR/autostart"
+AUTOSTART_FILE="$AUTOSTART_DIR/airplay-receiver-service.desktop"
+
+# Exit status for a setup problem (no uxplay, missing password): the unit
+# won't keep restarting for these, since retrying can't fix them.
+EX_CONFIG=78
+
+SELF="$(readlink -f "$0")"
+HERE="$(dirname "$SELF")"
+
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*" >&2; }
+
+# The CLI wrapper sits next to this script in both the .deb (/usr/bin) and a
+# source install (~/.local/bin).
+cli() {
+  if [ -x "$HERE/airplay-receiver" ]; then echo "$HERE/airplay-receiver"
+  else command -v airplay-receiver || true; fi
+}
+
+have_systemd_user() { systemctl --user show-environment >/dev/null 2>&1; }
+
+# Enabled means our autostart entry exists and the desktop's own "Startup
+# Applications" settings haven't switched it off.
+is_enabled() {
+  [ -f "$AUTOSTART_FILE" ] && [ -f "$UNIT_FILE" ] || return 1
+  grep -qiE '^Hidden=true' "$AUTOSTART_FILE" && return 1
+  grep -qiE '^X-GNOME-Autostart-enabled=false' "$AUTOSTART_FILE" && return 1
+  return 0
+}
+
+is_active() { systemctl --user is-active --quiet "$UNIT" 2>/dev/null; }
+
+# Hand the graphical session's variables to the systemd user manager so the
+# service can open its video window and reach the session bus and audio.
+import_session_env() {
+  local vars=() v
+  for v in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP \
+           XDG_SESSION_DESKTOP DESKTOP_SESSION DBUS_SESSION_BUS_ADDRESS; do
+    [ -n "${!v:-}" ] && vars+=("$v")
+  done
+  [ ${#vars[@]} -gt 0 ] || return 0
+  if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd "${vars[@]}" 2>/dev/null && return 0
+  fi
+  systemctl --user import-environment "${vars[@]}" 2>/dev/null || true
+}
+
+write_unit() {
+  install -d "$UNIT_DIR"
+  cat > "$UNIT_FILE.tmp" <<EOF
+# Created by airplay-receiver-service. Remove with: airplay-receiver-service disable
+[Unit]
+Description=AirPlay Receiver (background, started at login)
+Documentation=https://github.com/crash101g/airplay-receiver
+After=graphical-session.target sound.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=$(printf '%q' "$SELF") run
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=$EX_CONFIG
+TimeoutStopSec=10
+EOF
+  mv "$UNIT_FILE.tmp" "$UNIT_FILE"
+}
+
+write_autostart() {
+  install -d "$AUTOSTART_DIR"
+  cat > "$AUTOSTART_FILE.tmp" <<EOF
+[Desktop Entry]
+Type=Application
+Name=AirPlay Receiver (background)
+Comment=Start the AirPlay receiver in the background at login
+Icon=airplay-receiver
+TryExec=$SELF
+Exec=$SELF session-start
+Terminal=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
+X-MATE-Autostart-Delay=3
+EOF
+  mv "$AUTOSTART_FILE.tmp" "$AUTOSTART_FILE"
+}
+
+# Print the saved settings as shell assignments: name mode sink fps lowlat fullscreen.
+read_settings() {
+  python3 -I - "$SETTINGS" "$SVC_CONF" <<'PY'
+import json, shlex, sys
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+s, svc = load(sys.argv[1]), load(sys.argv[2])
+name = s.get("name")
+name = name.strip() if isinstance(name, str) and name.strip() else "AirPlay"
+mode = s.get("mode") if s.get("mode") in ("open", "locked", "audio") else "open"
+sink = {"x11": "xvimagesink", "wayland": "waylandsink", "auto": ""}.get(s.get("sink"), "xvimagesink")
+fps = s.get("fps") if s.get("fps") in ("30", "60") else "60"
+lowlat = "0" if s.get("low_latency") is False else "1"
+fullscreen = "1" if svc.get("fullscreen") is True else "0"
+for k, v in (("name", name), ("mode", mode), ("sink", sink), ("fps", fps),
+             ("lowlat", lowlat), ("fullscreen", fullscreen)):
+    print(f"{k}={shlex.quote(v)}")
+PY
+}
+
+# The service's own process: read the saved settings and run the CLI wrapper.
+cmd_run() {
+  local wrapper; wrapper="$(cli)"
+  [ -n "$wrapper" ] || { info "airplay-receiver command not found"; exit $EX_CONFIG; }
+  local name mode sink fps lowlat fullscreen
+  eval "$(read_settings)"
+
+  local pw=""
+  [ -s "$SECRET" ] && pw="$(head -n1 "$SECRET")"
+
+  local preset=( "$mode" )
+  if [ "$mode" = "locked" ] || [ -n "$pw" ]; then
+    if [ -z "$pw" ]; then
+      info "Mode is 'Password required' but no service password is set."
+      info "Set one in the app, or run: airplay-receiver service password"
+      exit $EX_CONFIG
+    fi
+    # "locked PW" adds -pw. Audio-only with a password: keep audio, add -pw.
+    if [ "$mode" = "audio" ]; then preset=( audio -pw "$pw" )
+    else preset=( locked "$pw" ); fi
+  fi
+
+  local extra=()
+  [ "$fullscreen" = "1" ] && [ "$mode" != "audio" ] && extra+=( -fs )
+
+  command -v "${UXPLAY_BIN:-uxplay}" >/dev/null 2>&1 \
+    || { info "uxplay not found on PATH. Run: sudo airplay-build-uxplay"; exit $EX_CONFIG; }
+
+  AIRPLAY_NAME="$name" AIRPLAY_SINK="$sink" AIRPLAY_FPS="$fps" \
+  AIRPLAY_LOWLATENCY="$lowlat" exec "$wrapper" "${preset[@]}" "${extra[@]}"
+}
+
+cmd_enable() {
+  have_systemd_user || die "the systemd user manager isn't reachable (systemctl --user)."
+  write_unit
+  write_autostart
+  systemctl --user daemon-reload
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  info "Enabled: the receiver will start in the background each time you log in."
+  if [ "${1:-}" = "--now" ]; then cmd_start; fi
+}
+
+cmd_disable() {
+  if have_systemd_user; then
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+  fi
+  # The stored password only exists for the service: don't leave it behind.
+  rm -f "$AUTOSTART_FILE" "$UNIT_FILE" "$SECRET"
+  if have_systemd_user; then
+    systemctl --user daemon-reload 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  fi
+  info "Disabled: the startup service is removed."
+}
+
+cmd_start() {
+  [ -f "$UNIT_FILE" ] || write_unit
+  systemctl --user daemon-reload
+  # A receiver started from the app or a terminal would hold the AirPlay ports.
+  if pgrep -x uxplay >/dev/null && ! is_active; then
+    die "another receiver is already running here. Stop it first (airplay-receiver stop)."
+  fi
+  import_session_env
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  systemctl --user restart "$UNIT"
+  info "Started the background receiver."
+}
+
+# Run by the autostart entry at login.
+cmd_session_start() {
+  is_enabled || exit 0
+  # Refresh the unit, so it points at this copy of the script after an update.
+  write_unit
+  systemctl --user daemon-reload
+  import_session_env
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  # restart, not start: replace one left from an earlier session, whose
+  # display variables are stale.
+  systemctl --user restart "$UNIT"
+}
+
+cmd_status() {
+  local en="disabled" ac="stopped"
+  is_enabled && en="enabled"
+  is_active && ac="running"
+  echo "startup service: $en"
+  echo "background receiver: $ac"
+  if [ "$ac" = "stopped" ] && systemctl --user is-failed --quiet "$UNIT" 2>/dev/null; then
+    echo "last run failed; see: airplay-receiver-service logs"
+  fi
+}
+
+cmd_set_password() {
+  local pw
+  IFS= read -r pw || true
+  pw="${pw#"${pw%%[![:space:]]*}"}"; pw="${pw%"${pw##*[![:space:]]}"}"   # trim
+  [ -n "$pw" ] || die "empty password"
+  install -d -m 0700 "$APP_DIR"
+  ( umask 077; printf '%s\n' "$pw" > "$SECRET.tmp" )
+  chmod 0600 "$SECRET.tmp"
+  mv "$SECRET.tmp" "$SECRET"
+  info "Service password saved (readable only by you)."
+}
+
+cmd_set_fullscreen() {
+  local v
+  case "${1:-}" in on|1|true) v=true ;; off|0|false) v=false ;; *) die "usage: set-fullscreen on|off" ;; esac
+  install -d "$APP_DIR"
+  printf '{\n  "fullscreen": %s\n}\n' "$v" > "$SVC_CONF.tmp"
+  mv "$SVC_CONF.tmp" "$SVC_CONF"
+}
+
+case "${1:-status}" in
+  enable)          shift; cmd_enable "$@" ;;
+  disable|remove)  cmd_disable ;;
+  start)           cmd_start ;;
+  stop)            systemctl --user stop "$UNIT" 2>/dev/null || true; info "Stopped the background receiver." ;;
+  restart)         cmd_start ;;
+  status)          cmd_status ;;
+  is-enabled)      is_enabled ;;
+  is-active)       is_active ;;
+  logs)            exec journalctl --user -u "$UNIT" -f -n 50 ;;
+  run)             cmd_run ;;
+  session-start)   cmd_session_start ;;
+  set-password)    cmd_set_password ;;
+  clear-password)  rm -f "$SECRET"; info "Service password removed." ;;
+  set-fullscreen)  shift; cmd_set_fullscreen "$@" ;;
+  -V|--version|version) echo "airplay-receiver-service $VERSION" ;;
+  -h|--help|help)  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)               die "unknown command '$1'. Run 'airplay-receiver-service help'." ;;
+esac

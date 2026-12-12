@@ -48,6 +48,7 @@ done
 echo "• Staging app files…"
 install -m755 "$REPO_ROOT/bin/airplay-receiver"     "$PKG/usr/bin/airplay-receiver"
 install -m755 "$REPO_ROOT/bin/airplay-receiver-gui" "$PKG/usr/bin/airplay-receiver-gui"
+install -m755 "$REPO_ROOT/bin/airplay-receiver-service" "$PKG/usr/bin/airplay-receiver-service"
 install -m644 "$REPO_ROOT"/share/applications/*.desktop "$PKG/usr/share/applications/"
 install -m644 "$REPO_ROOT/share/icons/airplay-receiver.svg" \
               "$PKG/usr/share/icons/hicolor/scalable/apps/airplay-receiver.svg"
@@ -96,7 +97,9 @@ Description: AirPlay receiver for Linux (GUI + CLI over UxPlay)
  Mirror an iPhone, iPad or Mac to this computer over AirPlay. Provides a
  GTK4/libadwaita app and a friendly command-line wrapper, and builds and
  installs a current, patched UxPlay engine (double-click fullscreen) on
- install. Tuned for Pop!_OS COSMIC; works on GNOME and other desktops.
+ install. Can optionally start in the background at login (per-user
+ systemd service, off by default). Tuned for Pop!_OS COSMIC; works on
+ GNOME, Cinnamon and other desktops.
 EOF
 
 cat > "$PKG/DEBIAN/postinst" <<'EOF'

@@ -14,6 +14,9 @@
 #   airplay-receiver audio           # audio-only: device sound to this PC, no window
 #   airplay-receiver status          # is a receiver already running?
 #   airplay-receiver stop            # stop a running receiver
+#   airplay-receiver service enable  # optional: start in the background at every login
+#   airplay-receiver service disable # remove that startup service again
+#   airplay-receiver service status  # (also: start, stop, logs, password)
 #
 # Fullscreen: once the mirror window is open, DOUBLE-CLICK it, or press
 #   F11  or  left-Alt+Enter  to toggle borderless fullscreen. Needs the X11
@@ -34,7 +37,7 @@
 #
 set -euo pipefail
 
-VERSION="1.9.3"   # keep in sync with airplay-receiver-gui and install.sh
+VERSION="1.10.0"   # keep in sync with airplay-receiver-gui, airplay-receiver-service and install.sh
 
 # ---- defaults you can override with environment variables -----------------
 : "${AIRPLAY_NAME:=AirPlay}"       # name shown on iPhone/Mac (not the hostname)
@@ -68,7 +71,25 @@ case "$preset" in
       info "No receiver running."; exit 1
     fi ;;
   stop)
-    if pkill -x uxplay; then info "Stopped."; else info "Nothing to stop."; fi; exit 0 ;;
+    # Stop the background service first, or systemd would count it as a crash.
+    stopped=0
+    if systemctl --user is-active --quiet airplay-receiver.service 2>/dev/null; then
+      systemctl --user stop airplay-receiver.service && stopped=1
+    fi
+    pkill -x uxplay && stopped=1
+    if [ "$stopped" = 1 ]; then info "Stopped."; else info "Nothing to stop."; fi; exit 0 ;;
+  service)
+    # Optional startup service: see airplay-receiver-service help.
+    svc="$(dirname "$(readlink -f "$0")")/airplay-receiver-service"
+    [ -x "$svc" ] || svc="$(command -v airplay-receiver-service)" || die "airplay-receiver-service not found"
+    sub="${1:-status}"; shift || true
+    case "$sub" in
+      password)
+        [ -t 0 ] || exec "$svc" set-password
+        read -rsp "Password devices must enter (for the startup service): " pw; echo >&2
+        printf '%s\n' "$pw" | exec "$svc" set-password ;;
+      *) exec "$svc" "$sub" "$@" ;;
+    esac ;;
   open)
     info "OPEN mode: anyone on this network can cast. Use only on a LAN you trust." ;;
   locked)
@@ -86,7 +107,7 @@ case "$preset" in
     echo "airplay-receiver $VERSION"; exit 0 ;;
   -h|--help|help)
     echo "airplay-receiver $VERSION"
-    sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *)
     die "unknown preset '$preset'. Run 'airplay-receiver help'." ;;
 esac

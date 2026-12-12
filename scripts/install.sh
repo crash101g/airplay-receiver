@@ -9,7 +9,7 @@ set -euo pipefail
 info() { printf '\033[36m•\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
-VERSION="1.9.3"   # keep in sync with bin/airplay-receiver and airplay-receiver-gui
+VERSION="1.10.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-gui and airplay-receiver-service
 PREFIX="${PREFIX:-$HOME/.local}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # scripts/
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"       # repo root (bin/, share/)
@@ -57,6 +57,9 @@ fi
 install -d "$PREFIX/bin"
 install -m 0755 "$SRC_DIR/bin/airplay-receiver"     "$PREFIX/bin/"
 install -m 0755 "$SRC_DIR/bin/airplay-receiver-gui" "$PREFIX/bin/"
+# Optional startup service helper. Nothing starts at login until you enable
+# it (the app's "Start at login" switch, or: airplay-receiver service enable).
+install -m 0755 "$SRC_DIR/bin/airplay-receiver-service" "$PREFIX/bin/"
 # Source builder for UxPlay (fixes old-apt-version clock-sync bugs), plus the
 # patches it applies, in $PREFIX/share where it looks for them.
 install -m 0755 "$SCRIPT_DIR/build-uxplay.sh"       "$PREFIX/bin/airplay-build-uxplay"
@@ -102,6 +105,12 @@ case ":$PATH:" in
      printf '      export PATH="%s/bin:$PATH"\n' "$PREFIX" ;;
 esac
 
+# If the startup service is enabled, point it at the freshly installed copy.
+if "$PREFIX/bin/airplay-receiver-service" is-enabled 2>/dev/null; then
+  "$PREFIX/bin/airplay-receiver-service" enable >/dev/null 2>&1 || true
+  info "Refreshed the startup service"
+fi
+
 # How to update depends on where this copy came from.
 if git -C "$SRC_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   update_hint="To update later, run:  airplay-update
@@ -117,6 +126,7 @@ Done — uxplay-easy v$VERSION installed. Try it:
   airplay-receiver               # terminal, open mode: no password (default)
   airplay-receiver locked PASS   # require password PASS to connect
   airplay-receiver-gui           # graphical app (also in your app launcher)
+  airplay-receiver service enable  # optional: start in the background at login
 
 $update_hint
 

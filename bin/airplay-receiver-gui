@@ -21,11 +21,12 @@ import re
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.9.3"   # keep in sync with bin/airplay-receiver and install.sh
+APP_VERSION = "1.10.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -99,6 +100,42 @@ def save_settings(data):
         print(f"could not save settings to {path}: {e}", file=sys.stderr)
 
 
+# ---- Optional startup service --------------------------------------------------
+# airplay-receiver-service sets up a per-user systemd service plus an XDG
+# autostart entry, so the receiver starts in the background at every login.
+SERVICE_UNIT = "airplay-receiver.service"
+
+
+def service_helper():
+    """Path of airplay-receiver-service: next to this script, else on PATH."""
+    here = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                        "airplay-receiver-service")
+    if os.access(here, os.X_OK):
+        return here
+    return GLib.find_program_in_path("airplay-receiver-service")
+
+
+def run_helper(*args, stdin=None, timeout=30):
+    """Run the service helper. Returns (ok, message)."""
+    helper = service_helper()
+    if not helper:
+        return False, "airplay-receiver-service is not installed"
+    try:
+        r = subprocess.run([helper, *args], input=stdin, capture_output=True,
+                           text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def service_load_fullscreen():
+    try:
+        with open(os.path.join(config_dir(), "service.json"), encoding="utf-8") as f:
+            return json.load(f).get("fullscreen") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 PIN_RE = re.compile(r'ENTER PIN\s*=\s*"?(\d{3,6})"?')
 
 # Keep only the newest lines in the Activity log, so a long session (uxplay
@@ -128,7 +165,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
     def __init__(self, app, opts=None):
         super().__init__(application=app, title=APP_NAME)
         # Tall enough to show every row plus the buttons without resizing.
-        self.set_default_size(600, 960)
+        self.set_default_size(600, 1040)
         self.set_size_request(420, 720)
         self.proc = None          # Gio.Subprocess
         self.cancellable = None
@@ -232,6 +269,33 @@ class ReceiverWindow(Adw.ApplicationWindow):
         box.append(self.stop_btn)
         btn_grp.add(box)
 
+        # ---- Start at login (optional background service) -------------------
+        svc_grp = Adw.PreferencesGroup(
+            title="Start at login",
+            description="Optional. Runs the receiver in the background every time "
+                        "you log in, using the settings above. Turn it off to "
+                        "remove the startup service.")
+        page.add(svc_grp)
+        self.svc_row = Adw.SwitchRow(
+            title="Run as a startup service",
+            subtitle="Start receiving automatically when you log in")
+        svc_grp.add(self.svc_row)
+        self.svc_fs_row = Adw.SwitchRow(
+            title="Open the mirror fullscreen",
+            subtitle="For a TV: the picture fills the screen when a device connects")
+        self.svc_fs_row.set_active(service_load_fullscreen())
+        self.svc_fs_row.connect("notify::active", self._on_service_fullscreen)
+        svc_grp.add(self.svc_fs_row)
+        self.svc_state_row = Adw.ActionRow(title="Background receiver")
+        self.svc_btn = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.svc_btn.connect("clicked", self._on_service_button)
+        self.svc_state_row.add_suffix(self.svc_btn)
+        svc_grp.add(self.svc_state_row)
+        self._svc_busy = False
+        self._svc_enabled = False
+        self._svc_active = False
+        self.svc_row.connect("notify::active", self._on_service_toggled)
+
         # ---- PIN banner ----------------------------------------------------
         self.pin_banner = Adw.Banner(title="")
         self.pin_banner.set_revealed(False)
@@ -252,6 +316,8 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self._on_mode_changed(self.mode_row, None)
         self._append(f"{APP_NAME} v{APP_VERSION}\n")
         self.connect("close-request", self._on_close)
+        self._refresh_service()
+        self._svc_timer = GLib.timeout_add_seconds(3, self._poll_service)
         if self.opts.start:
             # Wait until the window is up so the log shows uxplay's output.
             GLib.idle_add(self._autostart)
@@ -382,6 +448,100 @@ class ReceiverWindow(Adw.ApplicationWindow):
         key = self._mode_keys[self.mode_row.get_selected()]
         return key == "locked" and not self.pw_row.get_text().strip()
 
+    # ---- startup service -----------------------------------------------------
+    def _service_state(self):
+        enabled, _ = run_helper("is-enabled", timeout=5)
+        active, _ = run_helper("is-active", timeout=5)
+        return enabled, active
+
+    def _refresh_service(self):
+        if service_helper() is None:
+            for w in (self.svc_row, self.svc_fs_row, self.svc_state_row):
+                w.set_sensitive(False)
+            self.svc_state_row.set_subtitle("Not available: airplay-receiver-service is not installed")
+            self.svc_btn.set_visible(False)
+            return
+        enabled, active = self._service_state()
+        self._svc_enabled, self._svc_active = enabled, active
+        self._svc_busy = True          # don't treat this as the user flipping it
+        self.svc_row.set_active(enabled)
+        self._svc_busy = False
+        if active:
+            self.svc_state_row.set_subtitle("Running in the background")
+            self.svc_btn.set_label("Stop")
+        else:
+            self.svc_state_row.set_subtitle(
+                "Not running" + ("; it starts at your next login" if enabled else ""))
+            self.svc_btn.set_label("Start now")
+        # Only one receiver at a time: they'd fight over the AirPlay ports.
+        self.svc_btn.set_sensitive(active or self.proc is None)
+
+    def _poll_service(self):
+        # Pick up changes made elsewhere (terminal, desktop Startup Applications).
+        if self.get_visible():
+            self._refresh_service()
+        return GLib.SOURCE_CONTINUE
+
+    def _service_error(self, msg):
+        self.pin_banner.set_title(msg)
+        self.pin_banner.set_revealed(True)
+        self._append(msg + "\n")
+
+    def _store_service_password(self):
+        """The background service can't ask for a password, so keep it in a
+        private file (0600) when one is needed. Returns False if missing."""
+        password = self.pw_row.get_text().strip()
+        if password:
+            ok, msg = run_helper("set-password", stdin=password + "\n")
+            if not ok:
+                self._service_error(f"Could not save the service password: {msg}")
+            return ok
+        run_helper("clear-password")
+        return not self._needs_password()
+
+    def _on_service_toggled(self, row, _):
+        if self._svc_busy or row.get_active() == self._svc_enabled:
+            return
+        if row.get_active():
+            if not self._store_service_password():
+                self._service_error('"Password required" mode: enter the password '
+                                    'above first, then turn this on.')
+                self._refresh_service()
+                self.pw_row.grab_focus()
+                return
+            # The service reads the saved settings, so save what's on screen.
+            save_settings(self._current_settings())
+            ok, msg = run_helper("enable")
+            self._append(("Startup service enabled: the receiver will start in "
+                          "the background at login.\n") if ok
+                         else f"Could not enable the startup service: {msg}\n")
+        else:
+            ok, msg = run_helper("disable")
+            run_helper("clear-password")
+            self._append("Startup service removed.\n" if ok
+                         else f"Could not remove the startup service: {msg}\n")
+        self._refresh_service()
+
+    def _on_service_fullscreen(self, row, _):
+        run_helper("set-fullscreen", "on" if row.get_active() else "off")
+
+    def _on_service_button(self, _btn):
+        if self._svc_active:
+            ok, msg = run_helper("stop")
+            self._append("Background receiver stopped.\n" if ok else f"{msg}\n")
+        else:
+            if self.proc is not None:
+                return
+            if not self._store_service_password():
+                self._service_error('Enter a password above first, or switch to "Open".')
+                self.pw_row.grab_focus()
+                return
+            save_settings(self._current_settings())
+            ok, msg = run_helper("start")
+            self._append("Background receiver started (you can close this window).\n"
+                         if ok else f"Could not start the background receiver: {msg}\n")
+        self._refresh_service()
+
     # ---- process control ---------------------------------------------------
     def _on_start(self, _btn):
         if self.proc is not None:
@@ -391,6 +551,11 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self.pin_banner.set_revealed(True)
             self.pw_row.grab_focus()
             return
+        if self._svc_active or run_helper("is-active", timeout=5)[0]:
+            # Both would need the same AirPlay ports: hand over to this window.
+            run_helper("stop")
+            self._append("Stopped the background receiver so this window can "
+                         "run one. It will start again at your next login.\n")
         self._save()
         argv = self._build_argv()
         argv[0] = self.get_application().uxplay_path
@@ -420,6 +585,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.pin_banner.set_revealed(False)
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
+        self._refresh_service()
         self._append("Tip: in the video window, double-click (or press F11 / "
                      "left-Alt+Enter) for fullscreen.\n")
         self.cancellable = Gio.Cancellable()
@@ -449,12 +615,16 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.start_btn.set_sensitive(True)
         self.stop_btn.set_sensitive(False)
         self.pin_banner.set_revealed(False)
+        self._refresh_service()
 
     def _on_stop(self, _btn=None):
         if self.proc is not None:
             self.proc.send_signal(signal.SIGTERM)
 
     def _on_close(self, *_):
+        if self._svc_timer:
+            GLib.source_remove(self._svc_timer)
+            self._svc_timer = None
         self._save()
         self._on_stop()
         return False
