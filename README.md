@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.9.3-blue)
+![version](https://img.shields.io/badge/version-1.10.0-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -27,6 +27,7 @@ Mirror an **iPhone, iPad, or Mac** screen (with audio) onto your Linux computer 
 - 🔒 **Optional password** — require a password before any device can cast
 - 🏷️ **Clean device name** — shows a name you choose, not your computer's hostname
 - 🖱️ **Two ways to use it** — a point-and-click app *and* a scriptable CLI
+- 🚀 **Optional start at login** — flip one switch to run the receiver in the background every time you log in; flip it off to remove it
 - 📦 **Self-contained** — bundles and builds a current, patched UxPlay engine; no hunting for the right version
 
 > **Why not just install UxPlay from your distro?** Distro packages are often **years out of date** and fail to mirror from recent iPhones/iOS (you get an `invalid ntp_time` error and no video). This project builds a **current, patched** engine for you automatically.
@@ -40,6 +41,7 @@ A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME
 - **Display name** — what shows up on your Apple device
 - **Mode** — *Open* (no password), *Password required*, or *Audio only*
 - **Video output** — a resizable window (recommended) or the Wayland-native sink
+- **Connection timeout** — how long your device can go quiet before it's disconnected (see below)
 - **Start / Stop**, with a live activity log and the fullscreen shortcut right there
 
 ![The app running beside the airplay-receiver command line](docs/images/gui-and-cli.png)
@@ -61,9 +63,11 @@ It follows your desktop's light or dark style:
 | System | Status |
 |---|---|
 | **Pop!_OS 24.04 (COSMIC)** | ✅ Primary target, fully tested |
-| **Ubuntu 24.04 / 22.04** | ✅ Expected to work (same `.deb`) |
+| **Pop!_OS 26.04 (COSMIC)** | ✅ Expected to work (same `.deb`) |
+| **Ubuntu 26.04 / 24.04 / 22.04** | ✅ Expected to work (same `.deb`) |
+| **Linux Mint 22 (Cinnamon)** | ✅ Expected to work (same `.deb`) |
 | **Debian 12+** | ✅ Expected to work (same `.deb`) |
-| Linux Mint, Zorin, other Ubuntu derivatives | ✅ Expected to work |
+| Zorin, other Ubuntu derivatives | ✅ Expected to work |
 | Fedora / Arch / openSUSE | ⚙️ Not packaged yet — run from source (see below) |
 | macOS / Windows | ❌ Use upstream [UxPlay](https://github.com/FDH2/UxPlay) directly |
 
@@ -80,7 +84,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.9.3_all.deb
+sudo apt install ./airplay-receiver_1.10.0_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -120,6 +124,46 @@ Or build the engine yourself at any time:
 
 > 📱 A phone held in **portrait** mirrors as a tall, narrow image with black bars — that's correct. Rotate to **landscape** (or play a video) to fill the screen.
 
+### ⏱️ Connection timeout
+
+While you mirror, the receiver checks with your device every few seconds. If the device doesn't answer for the length of the **Connection timeout**, the receiver assumes it's gone and ends the session. That frees the receiver for the next connection.
+
+| Setting | Good for |
+|---|---|
+| **1 minute** (default) | Most homes. Rides out normal Wi-Fi hiccups. |
+| **15 seconds** | Shared rooms (meeting rooms, classrooms) where people take turns. A device that leaves frees the receiver quickly. |
+| **3 minutes** | Weak or busy Wi-Fi, mesh networks, or carrying the phone around the house while it mirrors. |
+| **10 minutes** | Very unreliable networks. A device that's really gone keeps the receiver busy for that long. |
+| **Never** | Not recommended. A lost device leaves a frozen picture until you stop and start the receiver. |
+
+A longer timeout only helps when the device goes quiet and then comes back. If your iPhone ends mirroring itself (for example when you stop it in Control Center), no timeout keeps the session. From the terminal, set it with `AIRPLAY_RESET=<seconds>`.
+
+### 🚀 Start at login (optional)
+
+Want the receiver always ready, like an Apple TV? In the app, open **Start at login** and turn on **Run as a startup service**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
+
+- **Background receiver** shows whether it's running, with a **Start now** / **Stop** button.
+- **Open the mirror fullscreen** makes the picture fill the screen when a device connects (good for a TV).
+- To remove it, turn **Run as a startup service** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
+- If you press **Start receiver** in the app while the background receiver is running, the app stops the background one first. It starts again at your next login.
+
+From the terminal:
+
+```bash
+airplay-receiver service enable     # start in the background at every login
+airplay-receiver service start      # start it now, too
+airplay-receiver service status     # enabled? running?
+airplay-receiver service logs       # follow its log
+airplay-receiver service password   # set the password for "Password required" mode
+airplay-receiver service disable    # stop it and remove the startup service
+```
+
+How it works: everything is per user and needs no `sudo`. Enabling it creates a systemd **user** service (`~/.config/systemd/user/airplay-receiver.service`) and a login entry (`~/.config/autostart/airplay-receiver-service.desktop`). At login, GNOME (Ubuntu), Cinnamon (Mint) and COSMIC (Pop!_OS) all run that entry. The entry passes your session's display to the service and starts it. systemd restarts the receiver if it crashes, and its log goes to the journal.
+
+> The receiver needs your desktop session for its video window and your speakers, so it starts when you **log in**, not at boot. For a TV box that should come up by itself, turn on automatic login for your user.
+>
+> **Password required** mode: the app normally never saves your password, but the background service can't ask for one. When you enable it with a password, the password is stored in `~/.config/airplay-receiver/service-password`, readable only by you. Turning the startup service off deletes that file.
+
 ### CLI quick reference
 
 ```bash
@@ -128,7 +172,8 @@ airplay-receiver locked PW  # require password "PW"
 airplay-receiver audio      # audio only, no window
 airplay-receiver tv         # reminder: double-click / F11 to go fullscreen
 airplay-receiver status     # is a receiver running?
-airplay-receiver stop       # stop it
+airplay-receiver stop       # stop it (including the background service)
+airplay-receiver service …  # optional start at login (see above)
 airplay-receiver --version
 ```
 
@@ -148,6 +193,8 @@ See [CREDITS.md](CREDITS.md) for the underlying engine and its own security post
 
 ## 🗑️ Uninstall
 
+If you turned on **Start at login**, turn it off first (or run `airplay-receiver service disable`). Removing the package without that only leaves an inactive entry in your home folder, which is skipped at login.
+
 ```bash
 sudo apt remove airplay-receiver          # remove the app
 sudo apt purge  airplay-receiver          # also remove the built engine in /usr/local
@@ -165,6 +212,8 @@ From a source install: delete `~/.local/bin/airplay-receiver*`, the `.desktop` f
 | Connects, then `invalid ntp_time` and no video | Old UxPlay — run `sudo airplay-build-uxplay` to install the current engine |
 | Mirror window won't go fullscreen | Use the **Resizable window (X11)** output; then **double-click** / **F11** |
 | Picture is a narrow strip | Portrait phone — rotate to landscape |
+| Mirroring drops after a while on its own | Raise **Connection timeout** to 3 minutes, and check the Activity log around the drop |
+| Startup service doesn't start at login | `airplay-receiver service status`, then `airplay-receiver service logs`. Check that the entry is on in your desktop's Startup Applications |
 | `Fontconfig error … out of memory` on launch | Harmless system warning; `fc-cache -rf` clears it |
 
 ---
