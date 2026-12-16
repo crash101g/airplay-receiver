@@ -9,9 +9,35 @@ pairing PIN prominently when one is requested. No root needed.
 Dependencies on the target machine (all in Pop!_OS repos):
     sudo apt install uxplay python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 """
-import gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
+def _missing_library(package, detail):
+    # Opened from the app menu, a traceback goes nowhere and the app seems not
+    # to start at all. Say what's missing in the terminal and as a desktop
+    # notification. (This happens when "apt autoremove" drops a library that
+    # only a since-removed package had pulled in.)
+    import shutil, subprocess, sys
+    msg = (f"The AirPlay Receiver app can't open: {detail}.\n"
+           f"Install it with:  sudo apt install {package}")
+    print(msg, file=sys.stderr)
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(["notify-send", "--app-name=AirPlay Receiver",
+                            "--icon=airplay-receiver", "--urgency=critical",
+                            "AirPlay Receiver can't open", msg], timeout=5,
+                           check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    sys.exit(1)
+
+
+try:
+    import gi
+except ImportError:
+    _missing_library("python3-gi", "Python GObject bindings are not installed")
+for _ns, _ver, _pkg in (("Gtk", "4.0", "gir1.2-gtk-4.0"), ("Adw", "1", "gir1.2-adw-1")):
+    try:
+        gi.require_version(_ns, _ver)
+    except ValueError:
+        _missing_library(_pkg, f"the {_ns} {_ver} library ({_pkg}) is not installed")
 from gi.repository import Gtk, Adw, GLib, Gio, GObject, Pango
 
 import argparse
@@ -148,7 +174,7 @@ def ToolbarView():
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.12.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.12.1"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
