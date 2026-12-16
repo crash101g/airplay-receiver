@@ -148,7 +148,7 @@ def ToolbarView():
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.11.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.12.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -510,6 +510,13 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.svc_log_btn.connect("clicked", self._on_service_log)
         self.svc_log_row.add_suffix(self.svc_log_btn)
         grp.add(self.svc_log_row)
+        self.show_row = SwitchRow(
+            title="Show this app when a device connects",
+            subtitle="Opens this window when a device starts mirroring to the "
+                     "background receiver")
+        self.show_row.set_active(True)
+        self.show_row.connect("notify::active", self._on_show_on_connect)
+        grp.add(self.show_row)
 
         note = Adw.PreferencesGroup(
             description="Turning it off stops the background receiver and removes "
@@ -552,6 +559,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self.lowlat_row.set_active(s["low_latency"])
         fs = s.get("fullscreen")
         self.fs_row.set_active(fs if isinstance(fs, bool) else service_load_fullscreen())
+        self.show_row.set_active(s.get("show_on_connect") is not False)
 
     def _apply_launch_options(self):
         o = self.opts
@@ -597,6 +605,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             "reset": self._reset_keys[self.reset_row.get_selected()],
             "low_latency": self.lowlat_row.get_active(),
             "fullscreen": self.fs_row.get_active(),
+            "show_on_connect": self.show_row.get_active(),
         }
 
     def _save(self):
@@ -804,6 +813,13 @@ class ReceiverWindow(Adw.ApplicationWindow):
             if not ok:
                 self._show_message(f"Could not start the background receiver: {msg}")
         self._refresh_service()
+
+    def _on_show_on_connect(self, row, _):
+        # Saved at once, even for a launch with one-off options: the
+        # background receiver reads it each time a device connects.
+        s = load_settings()
+        s["show_on_connect"] = row.get_active()
+        save_settings(s)
 
     def _on_service_log(self, _btn):
         try:
