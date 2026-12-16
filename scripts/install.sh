@@ -9,7 +9,7 @@ set -euo pipefail
 info() { printf '\033[36m•\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
-VERSION="1.12.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-gui and airplay-receiver-service
+VERSION="1.13.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-gui and airplay-receiver-service
 PREFIX="${PREFIX:-$HOME/.local}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # scripts/
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"       # repo root (bin/, share/)
@@ -29,6 +29,23 @@ if ! command -v uxplay >/dev/null 2>&1; then
   sudo systemctl enable --now avahi-daemon || warn "could not enable avahi-daemon; discovery may fail"
 else
   info "uxplay already installed: $(command -v uxplay)"
+fi
+
+# The app's own libraries are checked on every run, not only when uxplay was
+# missing: a uxplay built from source, or one left by a removed .deb, doesn't
+# bring them, and "apt autoremove" drops them once nothing depends on them.
+# Installing them by name also marks them manual, so autoremove keeps them.
+gui_deps=()
+python3 -I -c 'import gi' 2>/dev/null || gui_deps+=( python3-gi )
+while read -r ns ver pkg; do
+  python3 -I -c "import gi; gi.require_version('$ns', '$ver')" 2>/dev/null || gui_deps+=( "$pkg" )
+done <<'EOF'
+Gtk 4.0 gir1.2-gtk-4.0
+Adw 1 gir1.2-adw-1
+EOF
+if [ ${#gui_deps[@]} -gt 0 ]; then
+  info "Installing the app's libraries via apt (needs sudo): ${gui_deps[*]}"
+  sudo apt install -y "${gui_deps[@]}" || warn "could not install ${gui_deps[*]}; the app window won't open"
 fi
 
 # ---- 1b. check UxPlay version -------------------------------------------

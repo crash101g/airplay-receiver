@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.12.0-blue)
+![version](https://img.shields.io/badge/version-1.13.0-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -36,15 +36,15 @@ Mirror an **iPhone, iPad, or Mac** screen (with audio) onto your Linux computer 
 
 ## 🖼️ The app
 
-A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME, in your desktop's light or dark style. It has two tabs:
+A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME, in your desktop's light or dark style. Settings are on the left, and the activity log is in a panel on the right:
 
-**Receiver**
-- A status card at the top: whether the receiver is running, the name your devices will see, and one **Start** / **Stop** button
-- **AirPlay** — the **Display name**, **Who can connect** (anyone on your network, or only with a password) and **Audio only**
-- **Picture** — **Open fullscreen**, **Low latency**, and under **Advanced**: video output, frame rate and connection timeout (see below)
-- **Activity log**, folded away until you want it
+- A **status card** at the top: whether a receiver is running (in the app or in the background), the name your devices will see, and one **Start** / **Stop** button
+- **AirPlay**, always in view — the **Display name**, **Who can connect** (anyone on your network, or only with a password), **Open fullscreen** and **Low latency**
+- **Advanced**, folded away with a one-line summary — **Audio only**, **Frame rate**, **Video output** and **Connection timeout** (see below)
+- **Start at login**, folded the same way — the optional background receiver (see below)
+- The **Activity log** panel, with **Copy** and **Clear** buttons. The **Log** button in the title bar shows or hides it, and the window widens or narrows to match. While the background receiver runs, its log shows here too.
 
-**Start at login** — the optional background service (see below)
+Settings are saved as you change them.
 
 ![The app running beside the airplay-receiver command line](docs/images/gui-and-cli.png)
 
@@ -88,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.12.0_all.deb
+sudo apt install ./airplay-receiver_1.13.0_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -144,12 +144,13 @@ A longer timeout only helps when the device goes quiet and then comes back. If y
 
 ### 🚀 Start at login (optional)
 
-Want the receiver always ready, like an Apple TV? In the app, open the **Start at login** tab and turn on **Start at login**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
+Want the receiver always ready, like an Apple TV? In the app, open the **Start at login** section and turn on **Run in the background**. From then on the receiver starts in the background every time you log in, with the settings you chose in the app. You don't need to open the app.
 
-- **Background receiver** shows whether it's running, with a **Start now** / **Stop** button. **Log** shows what it has been doing.
-- **Open fullscreen** on the Receiver tab applies to the background receiver too (good for a TV).
+- **Background receiver** shows whether it's running, with a **Start now** / **Restart** button. **Stop** is in the status card, and the Activity log shows what it's doing.
+- You can change settings while it runs. They're saved straight away, and the background receiver uses them once you press **Restart** (or at your next login).
+- **Open fullscreen** applies to the background receiver too (good for a TV).
 - **Show this app when a device connects** (on by default): when your iPhone, iPad or Mac starts mirroring to the background receiver, the app window opens, so you can see what's connected and stop it. Turn it off to keep the receiver completely out of sight.
-- To remove it, turn **Start at login** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
+- To remove it, turn **Run in the background** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
 - If you press **Start** in the app while the background receiver is running, the app stops the background one first. It starts again at your next login.
 
 From the terminal:

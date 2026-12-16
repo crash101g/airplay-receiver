@@ -3,7 +3,7 @@
 # airplay-receiver-service — run the AirPlay receiver in the background at login.
 #
 # Optional. Nothing here is set up until you run "enable" (or flip the
-# "Start at login" switch in the app). Everything is per user, no sudo:
+# "Run in the background" switch under Start at login in the app). Everything is per user, no sudo:
 #
 #   ~/.config/systemd/user/airplay-receiver.service      the background service
 #   ~/.config/autostart/airplay-receiver-service.desktop starts it at each login
@@ -34,7 +34,7 @@
 #
 set -euo pipefail
 
-VERSION="1.12.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.13.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
