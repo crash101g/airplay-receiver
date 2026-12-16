@@ -26,13 +26,15 @@
 #
 # The service uses the settings saved by the app (name, mode, video output,
 # frame rate, low latency, connection timeout) from ~/.config/airplay-receiver/settings.json.
+# When a device connects, it opens the app (unless "Show this app when a
+# device connects" is off), so you can see and stop the background receiver.
 # The app does not save passwords; for "Password required" mode the service
 # keeps its password in ~/.config/airplay-receiver/service-password, readable
 # only by you (mode 0600).
 #
 set -euo pipefail
 
-VERSION="1.11.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.12.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -190,8 +192,60 @@ cmd_run() {
   command -v "${UXPLAY_BIN:-uxplay}" >/dev/null 2>&1 \
     || { info "uxplay not found on PATH. Run: sudo airplay-build-uxplay"; exit $EX_CONFIG; }
 
+  # Watch the receiver's output (it still all goes to the journal) so the app
+  # can be shown when a device connects. stdbuf: without a terminal, uxplay's
+  # output is block-buffered and the connection line would arrive late.
+  local buf=()
+  command -v stdbuf >/dev/null 2>&1 && buf=( stdbuf -oL -eL )
+  local rc
+  set +e
   AIRPLAY_NAME="$name" AIRPLAY_SINK="$sink" AIRPLAY_FPS="$fps" \
-  AIRPLAY_LOWLATENCY="$lowlat" AIRPLAY_RESET="$reset" exec "$wrapper" "${preset[@]}" "${extra[@]}"
+  AIRPLAY_LOWLATENCY="$lowlat" AIRPLAY_RESET="$reset" \
+    "${buf[@]}" "$wrapper" "${preset[@]}" "${extra[@]}" 2>&1 | watch_connections
+  rc=${PIPESTATUS[0]}
+  set -e
+  # Pass the receiver's exit status on, so systemd still restarts it after a crash.
+  exit "$rc"
+}
+
+# Copy each line of the receiver's output through, and show the app when a
+# device starts a session ("connection request from <device>").
+watch_connections() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    case "$line" in
+      *"connection request from "*) show_app ;;
+    esac
+  done
+}
+
+# "Show this app when a device connects" (on unless switched off in the app).
+# Read on every connection, so changing it needs no restart.
+show_on_connect() {
+  python3 -I - "$SETTINGS" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except (OSError, ValueError):
+    d = {}
+sys.exit(1 if isinstance(d, dict) and d.get("show_on_connect") is False else 0)
+PY
+}
+
+show_app() {
+  show_on_connect || return 0
+  local gui="$HERE/airplay-receiver-gui"
+  [ -x "$gui" ] || gui="$(command -v airplay-receiver-gui || true)"
+  [ -n "$gui" ] || return 0
+  # Run the app as its own unit, outside this service, so stopping the
+  # background receiver doesn't close the app with it. The app is single
+  # instance: if it's already open, this just brings its window forward.
+  if systemd-run --user --quiet --collect --no-block -- "$gui" >/dev/null 2>&1; then
+    return 0
+  fi
+  setsid -f "$gui" >/dev/null 2>&1 </dev/null || true
 }
 
 cmd_enable() {
@@ -305,6 +359,6 @@ case "${1:-status}" in
   clear-password)  rm -f "$SECRET"; info "Service password removed." ;;
   set-fullscreen)  shift; cmd_set_fullscreen "$@" ;;
   -V|--version|version) echo "airplay-receiver-service $VERSION" ;;
-  -h|--help|help)  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)               die "unknown command '$1'. Run 'airplay-receiver-service help'." ;;
 esac
