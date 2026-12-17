@@ -9,7 +9,7 @@ set -euo pipefail
 info() { printf '\033[36m•\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
-VERSION="1.13.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-gui and airplay-receiver-service
+VERSION="1.13.1"   # keep in sync with bin/airplay-receiver, airplay-receiver-gui and airplay-receiver-service
 PREFIX="${PREFIX:-$HOME/.local}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # scripts/
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"       # repo root (bin/, share/)
@@ -105,9 +105,11 @@ fi
 
 # ---- 3. desktop entry + icon ----------------------------------------------
 install -d "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps"
-install -m 0644 "$SRC_DIR/share/applications/airplay-receiver.desktop"      "$PREFIX/share/applications/"
-install -m 0644 "$SRC_DIR/share/applications/airplay-receiver-open.desktop" "$PREFIX/share/applications/"
-install -m 0644 "$SRC_DIR/share/applications/airplay-receiver-quick.desktop" "$PREFIX/share/applications/"
+install -m 0644 "$SRC_DIR/share/applications/airplay-receiver.desktop" "$PREFIX/share/applications/"
+# Older releases installed separate "(Open)" and "(Quick Start)" menu entries;
+# those are now right-click actions on the one launcher, so remove the leftovers.
+rm -f "$PREFIX/share/applications/airplay-receiver-open.desktop" \
+      "$PREFIX/share/applications/airplay-receiver-quick.desktop"
 if [ -f "$SRC_DIR/share/icons/airplay-receiver.svg" ]; then
   install -m 0644 "$SRC_DIR/share/icons/airplay-receiver.svg" \
     "$PREFIX/share/icons/hicolor/scalable/apps/airplay-receiver.svg"
