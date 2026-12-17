@@ -5,6 +5,16 @@ Comment=Mirror your iPhone, iPad or Mac to this computer
 Exec=airplay-receiver-gui
 Icon=airplay-receiver
 Terminal=false
-Categories=AudioVideo;Player;Network;
-Keywords=airplay;mirror;cast;screen;iphone;ipad;mac;uxplay;
+Categories=AudioVideo;Video;Player;
+Keywords=airplay;mirror;cast;screen;iphone;ipad;mac;uxplay;open;fullscreen;tv;
 StartupNotify=true
+StartupWMClass=org.popos.AirPlayReceiver
+Actions=quick-start;start-open;
+
+[Desktop Action quick-start]
+Name=Quick Start (fullscreen, no password)
+Exec=airplay-receiver-gui --mode open --fullscreen --low-latency --start
+
+[Desktop Action start-open]
+Name=Start Now (no password)
+Exec=airplay-receiver-gui --mode open --start
