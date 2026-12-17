@@ -35,9 +35,12 @@
 #   (uxplay's own default is 15 s). Change it with AIRPLAY_RESET=120, or
 #   AIRPLAY_RESET=0 to never time out.
 #
+# Diagnostics: set AIRPLAY_DIAGNOSTICS=1 to log the frame rate and dropped
+#   frames the device reports while mirroring (uxplay -FPSdata).
+#
 set -euo pipefail
 
-VERSION="1.13.1"   # keep in sync with airplay-receiver-gui, airplay-receiver-service and install.sh
+VERSION="1.14.0"   # keep in sync with airplay-receiver-gui, airplay-receiver-service and install.sh
 
 # ---- defaults you can override with environment variables -----------------
 : "${AIRPLAY_NAME:=AirPlay}"       # name shown on iPhone/Mac (not the hostname)
@@ -45,6 +48,7 @@ VERSION="1.13.1"   # keep in sync with airplay-receiver-gui, airplay-receiver-se
 : "${AIRPLAY_FPS:=60}"             # max mirroring frame rate (uxplay's own default is 30)
 : "${AIRPLAY_LOWLATENCY:=1}"       # 1 = show frames immediately (-vsync no); 0 = strict A/V sync
 : "${AIRPLAY_RESET:=60}"           # seconds of device silence before dropping the session (0 = never)
+: "${AIRPLAY_DIAGNOSTICS:=0}"      # 1 = log the device's streaming reports (-FPSdata)
 UXPLAY_BIN="${UXPLAY_BIN:-uxplay}"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -125,6 +129,12 @@ if [ "$want_video" = "1" ]; then
       1) args+=( -vsync no ) ;;
       0) ;;
       *) die "AIRPLAY_LOWLATENCY must be 0 or 1, got '$AIRPLAY_LOWLATENCY'" ;;
+    esac
+    # -FPSdata: log the device's own streaming reports (frame rate, drops).
+    case "$AIRPLAY_DIAGNOSTICS" in
+      1) args+=( -FPSdata ) ;;
+      0) ;;
+      *) die "AIRPLAY_DIAGNOSTICS must be 0 or 1, got '$AIRPLAY_DIAGNOSTICS'" ;;
     esac
 else
     args+=( -vs 0 )   # audio-only: no video display window
