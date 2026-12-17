@@ -602,6 +602,9 @@ class ReceiverWindow(Adw.ApplicationWindow):
                                 top_margin=8, bottom_margin=8, left_margin=14,
                                 right_margin=14)
         self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        # Stays at the end of the text as lines are added (right gravity).
+        buf = self.log.get_buffer()
+        self._log_end = buf.create_mark(None, buf.get_end_iter(), False)
         scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroller.set_child(self.log)
         # Stick to the newest line as text arrives or the panel resizes,
@@ -641,8 +644,12 @@ class ReceiverWindow(Adw.ApplicationWindow):
         if self._log_follow:
             self._scroll_log_end(adj)
 
-    def _scroll_log_end(self, adj):
-        adj.set_value(adj.get_upper() - adj.get_page_size())
+    def _scroll_log_end(self, _adj=None):
+        # Let the text view scroll itself: it waits until the new lines are
+        # measured. Setting the adjustment directly used GTK's first, too-tall
+        # estimate, so even a short log was scrolled and its first line hid
+        # under the header.
+        self.log.scroll_to_mark(self._log_end, 0.0, True, 0.0, 1.0)
         return GLib.SOURCE_REMOVE
 
     def _show_log_panel(self, show):
