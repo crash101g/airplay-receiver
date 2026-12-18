@@ -44,6 +44,7 @@ import argparse
 from datetime import datetime
 import json
 import os
+import plistlib
 import re
 import shlex
 import signal
@@ -181,7 +182,7 @@ def ToolbarView():
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.14.1"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.14.2"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -314,6 +315,80 @@ PIN_RE = re.compile(r'ENTER PIN\s*=\s*"?(\d{3,6})"?')
 # Terminal colour codes: the CLI wrapper colours its messages, and they
 # reach the background receiver's log.
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class StreamReports:
+    """Condense the streaming reports uxplay -FPSdata prints (one XML plist of
+    about 35 lines, every second) into short log lines.
+
+    feed() takes each output line and returns the text to log in its place:
+    the line itself if it isn't part of a report, None while a report is
+    being collected, or a one-line summary at its end. A report that shows
+    trouble is always summarised; otherwise one "OK" line is logged every
+    QUIET_SECONDS, so the log shows the stream was healthy without filling up.
+    """
+
+    QUIET_SECONDS = 30
+    # Trouble: at least this many dropped frames a second, or this much loss.
+    # On good Wi-Fi, a few frames dropped now and then go unnoticed.
+    DROP_WARN = 5
+    LOSS_WARN = 0.1
+    # Frames the device dropped because the stream couldn't keep up.
+    # idleDropFPS is left out: those are frames skipped while the screen is still.
+    DROP_KEYS = ("sinkOverflowDropFPS", "encoderDropFPS", "encoderQueueDropFPS")
+    # Lines of a report seen without its start, e.g. when the log opens
+    # in the middle of one.
+    PART_RE = re.compile(r"^\s*(<\?xml |<!DOCTYPE plist|</?plist\b|</?dict>|"
+                         r"<key>[^<]*</key>$|<(integer|real)>[^<]*</(integer|real)>$)")
+
+    def __init__(self):
+        self._lines = None       # the report being collected
+        self._last_ok = None     # when the last "OK" summary was logged
+
+    def feed(self, line, when=None):
+        stripped = line.strip()
+        if stripped.startswith("<?xml "):
+            self._lines = [line]
+            return None
+        if self._lines is not None:
+            self._lines.append(line)
+            if stripped != "</plist>":
+                if len(self._lines) > 200:   # never ended: give up on it
+                    self._lines = None
+                return None
+            text, self._lines = "\n".join(self._lines), None
+            return self._summary(text, when or datetime.now())
+        if self.PART_RE.match(line):
+            return None
+        return line
+
+    def _summary(self, text, when):
+        try:
+            report = plistlib.loads(text.encode("utf-8"))
+        except Exception:   # plistlib raises several types on bad input
+            return None
+        if not isinstance(report, dict):
+            return None
+
+        def num(key):
+            v = report.get(key)
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+        dropped = sum(num(k) for k in self.DROP_KEYS)
+        loss = num("lossAvg")
+        trouble = dropped >= self.DROP_WARN or loss >= self.LOSS_WARN
+        if not trouble:
+            if self._last_ok and (when - self._last_ok).total_seconds() < self.QUIET_SECONDS:
+                return None
+            self._last_ok = when
+        parts = [f"{num('encoderCurrentFPS'):g} fps",
+                 f"{dropped:g} dropped frames/s"]
+        if loss >= 0.01:
+            parts.append(f"loss {loss:.2f}")
+        if "rttAvg" in report:
+            parts.append(f"round trip {num('rttAvg'):g} ms")
+        label = "Stream warning" if trouble else "Stream OK"
+        return f"{label}: " + ", ".join(parts)
 
 # Keep only the newest lines in the Activity log, so a long session (uxplay
 # can be chatty) doesn't make the window slower and slower.
@@ -674,6 +749,10 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self._journal = None      # journalctl following the background receiver
         self._journal_cancel = None
         self._svc_secret = ""     # the service's password, hidden in its log
+        # -FPSdata reports, condensed: one per log source, as each may be
+        # partway through a report.
+        self._reports = StreamReports()
+        self._svc_reports = StreamReports()
 
         toolbar = ToolbarView()
         self.set_content(toolbar)
@@ -1342,6 +1421,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
                 self._append(f"Could not read the background receiver's log: {e.message}\n")
                 return
             self._svc_secret = read_service_password()
+            self._svc_reports = StreamReports()
             self._append("— background receiver log —\n")
             self._journal_cancel = Gio.Cancellable()
             stream = Gio.DataInputStream.new(self._journal.get_stdout_pipe())
@@ -1407,6 +1487,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self._append("Tip: in the video window, double-click (or press F11 / "
                          "left-Alt+Enter) for fullscreen.\n")
         self.cancellable = Gio.Cancellable()
+        self._reports = StreamReports()
         stream = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
         self._read_line(stream, self.cancellable)
         self.proc.wait_async(None, self._on_proc_exit)
@@ -1429,6 +1510,10 @@ class ReceiverWindow(Adw.ApplicationWindow):
                 self._read_line(*data)
                 return
         line = ANSI_RE.sub("", line)
+        line = (self._svc_reports if data[2] else self._reports).feed(line, when)
+        if line is None:   # part of a streaming report, or a quiet one
+            self._read_line(*data)
+            return
         # uxplay quotes the password in some errors (e.g. "too short").
         for secret in (self._secret, self._svc_secret):
             if secret:
