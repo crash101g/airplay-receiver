@@ -115,6 +115,15 @@ Or build the engine yourself at any time:
 ./packaging/build-deb.sh          # → dist/airplay-receiver_<version>_all.deb
 ```
 
+### 🔄 Updating
+
+Open the main menu and choose **Check for Updates…** (or **About AirPlay Receiver**). The window shows your version and checks [Releases](../../releases) for a newer one. If there is one, press **Update**:
+
+- **Installed from the `.deb`:** the app downloads the new `.deb` and installs it with `apt`, after asking for your password.
+- **Installed from source:** the app downloads the new release and runs its `install.sh` for you. `airplay-update` still works too, and pulls the latest code into your git checkout.
+
+When it's done, press **Restart now**. If a receiver was running in the window, it starts again on the new version. The app only contacts GitHub when you open this window.
+
 ---
 
 ## 🎮 Using it
@@ -144,7 +153,7 @@ A longer timeout only helps when the device goes quiet and then comes back. If y
 
 ### 🩺 Connection diagnostics
 
-If mirroring keeps dropping, turn on **Connection diagnostics** under **Advanced**. While you mirror, the Activity log then shows the streaming reports your device sends about once a second, such as its frame rate and how many frames it dropped. Rising drops or a falling frame rate just before a disconnect point to Wi-Fi trouble. A drop with no warning signs usually means the device itself ended the session, for example because it locked or switched networks. Diagnostics fill the log quickly, so turn them off when you're done. From the terminal, use `AIRPLAY_DIAGNOSTICS=1`.
+If mirroring keeps dropping, turn on **Connection diagnostics** under **Advanced**. While you mirror, the Activity log then shows the streaming reports your device sends, such as its frame rate and how many frames it dropped. Rising drops or a falling frame rate just before a disconnect point to Wi-Fi trouble. A drop with no warning signs usually means the device itself ended the session, for example because it locked or switched networks. Diagnostics fill the log quickly, so turn them off when you're done. From the terminal, use `AIRPLAY_DIAGNOSTICS=1`.
 
 ### 🚀 Start at login (optional)
 
