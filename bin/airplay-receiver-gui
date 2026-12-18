@@ -326,7 +326,7 @@ LOG_PANEL_WIDTH = 520
 
 
 NO_LAUNCH_OPTIONS = argparse.Namespace(
-    mode=None, low_latency=None, fullscreen=False, start=False)
+    mode=None, low_latency=None, fullscreen=False, start=False, minimized=False)
 
 
 def has_launch_options(o):
@@ -1472,9 +1472,18 @@ class ReceiverApp(Adw.Application):
         win = self.props.active_window
         if not win:
             win = ReceiverWindow(self, opts)
+            if opts.minimized:
+                # Before it's first shown, so it never appears on screen.
+                win.minimize()
         else:
             win.relaunch(opts)
-        win.present()
+        if opts.minimized:
+            # Opened by the background receiver for a fullscreen mirror: keep
+            # the window in the taskbar instead of on top of the video.
+            win.minimize()
+            win.set_visible(True)
+        else:
+            win.present()
         return 0
 
 
@@ -1493,6 +1502,9 @@ def parse_args(argv=None):
                    help="open the mirror window fullscreen (uxplay -fs)")
     p.add_argument("--start", action="store_true",
                    help="start the receiver immediately")
+    p.add_argument("--minimized", action="store_true",
+                   help="open the window minimized, so it doesn't cover a "
+                        "fullscreen mirror")
     p.add_argument("-V", "--version", action="version", version=f"%(prog)s {APP_VERSION}")
     return p.parse_args(argv)
 

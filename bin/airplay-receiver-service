@@ -241,13 +241,19 @@ show_app() {
   local gui="$HERE/airplay-receiver-gui"
   [ -x "$gui" ] || gui="$(command -v airplay-receiver-gui || true)"
   [ -n "$gui" ] || return 0
+  # With "Open fullscreen" on, the mirror takes the whole screen: open the app
+  # minimized so it doesn't cover the video. It stays in the taskbar.
+  local name mode sink fps lowlat reset fullscreen diag
+  eval "$(read_settings)"
+  local args=()
+  [ "$fullscreen" = "1" ] && [ "$mode" != "audio" ] && args+=( --minimized )
   # Run the app as its own unit, outside this service, so stopping the
   # background receiver doesn't close the app with it. The app is single
   # instance: if it's already open, this just brings its window forward.
-  if systemd-run --user --quiet --collect --no-block -- "$gui" >/dev/null 2>&1; then
+  if systemd-run --user --quiet --collect --no-block -- "$gui" "${args[@]}" >/dev/null 2>&1; then
     return 0
   fi
-  setsid -f "$gui" >/dev/null 2>&1 </dev/null || true
+  setsid -f "$gui" "${args[@]}" >/dev/null 2>&1 </dev/null || true
 }
 
 cmd_enable() {
