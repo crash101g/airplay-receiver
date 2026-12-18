@@ -38,7 +38,7 @@ for _ns, _ver, _pkg in (("Gtk", "4.0", "gir1.2-gtk-4.0"), ("Adw", "1", "gir1.2-a
         gi.require_version(_ns, _ver)
     except ValueError:
         _missing_library(_pkg, f"the {_ns} {_ver} library ({_pkg}) is not installed")
-from gi.repository import Gtk, Adw, GLib, Gio, GObject, Pango
+from gi.repository import Gtk, Gdk, Adw, GLib, Gio, GObject, Pango
 
 import argparse
 from datetime import datetime
@@ -1353,8 +1353,11 @@ class ReceiverWindow(Adw.ApplicationWindow):
 
     def _on_copy_log(self, _btn):
         buf = self.log.get_buffer()
-        self.get_clipboard().set_text(
-            buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False))
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        # Gdk.Clipboard.set_text isn't exposed to Python on every GTK 4
+        # version; a content provider works everywhere.
+        self.get_clipboard().set_content(
+            Gdk.ContentProvider.new_for_value(GObject.Value(str, text)))
 
     def _on_clear_log(self, _btn):
         self.log.get_buffer().set_text("")
