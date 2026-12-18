@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.14.0-blue)
+![version](https://img.shields.io/badge/version-1.14.1-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -88,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.14.0_all.deb
+sudo apt install ./airplay-receiver_1.14.1_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -162,7 +162,7 @@ Want the receiver always ready, like an Apple TV? In the app, open the **Start a
 - **Background receiver** shows whether it's running, with a **Start now** / **Restart** button. **Stop** is in the status card, and the Activity log shows what it's doing.
 - You can change settings while it runs. They're saved straight away, and the background receiver uses them once you press **Restart** (or at your next login).
 - **Open fullscreen** applies to the background receiver too (good for a TV).
-- **Show this app when a device connects** (on by default): when your iPhone, iPad or Mac starts mirroring to the background receiver, the app window opens, so you can see what's connected and stop it. Turn it off to keep the receiver completely out of sight.
+- **Show this app when a device connects** (on by default): when your iPhone, iPad or Mac starts mirroring to the background receiver, the app window opens, so you can see what's connected and stop it. With **Open fullscreen** on, the app opens minimized instead, so it doesn't cover the mirrored screen: click it in the taskbar to change settings or quit. Turn it off to keep the receiver completely out of sight.
 - To remove it, turn **Run in the background** off. That stops the receiver and deletes the startup service. You can also turn the entry off in your desktop's own startup settings (*Startup Applications* on Ubuntu and Linux Mint, *Settings → Applications → Startup Applications* on COSMIC). The app picks up that change.
 - If you press **Start** in the app while the background receiver is running, the app stops the background one first. It starts again at your next login.
 
