@@ -34,7 +34,7 @@
 #
 set -euo pipefail
 
-VERSION="1.14.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.14.1"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
