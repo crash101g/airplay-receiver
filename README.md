@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.13.1-blue)
+![version](https://img.shields.io/badge/version-1.14.0-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -40,9 +40,9 @@ A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME
 
 - A **status card** at the top: whether a receiver is running (in the app or in the background), the name your devices will see, and one **Start** / **Stop** button
 - **AirPlay**, always in view — the **Display name**, **Who can connect** (anyone on your network, or only with a password), **Open fullscreen** and **Low latency**
-- **Advanced**, folded away with a one-line summary — **Audio only**, **Frame rate**, **Video output** and **Connection timeout** (see below)
+- **Advanced**, folded away with a one-line summary — **Audio only**, **Frame rate**, **Video output**, **Connection timeout** and **Connection diagnostics** (see below)
 - **Start at login**, folded the same way — the optional background receiver (see below)
-- The **Activity log** panel, with **Copy** and **Clear** buttons. The **Log** button in the title bar shows or hides it, and the window widens or narrows to match. While the background receiver runs, its log shows here too.
+- The **Activity log** panel, with **Copy** and **Clear** buttons. Each line starts with the time it happened, so you can see how long a session lasted and when a device dropped. The **Log** button in the title bar shows or hides it, and the window widens or narrows to match. While the background receiver runs, its log shows here too.
 
 Settings are saved as you change them.
 
@@ -88,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.13.1_all.deb
+sudo apt install ./airplay-receiver_1.14.0_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -114,6 +114,15 @@ Or build the engine yourself at any time:
 ```bash
 ./packaging/build-deb.sh          # → dist/airplay-receiver_<version>_all.deb
 ```
+
+### 🔄 Updating
+
+Open the main menu and choose **Check for Updates…** (or **About AirPlay Receiver**). The window shows your version and checks [Releases](../../releases) for a newer one. If there is one, press **Update**:
+
+- **Installed from the `.deb`:** the app downloads the new `.deb` and installs it with `apt`, after asking for your password.
+- **Installed from source:** the app downloads the new release and runs its `install.sh` for you. `airplay-update` still works too, and pulls the latest code into your git checkout.
+
+When it's done, press **Restart now**. If a receiver was running in the window, it starts again on the new version. The app only contacts GitHub when you open this window.
 
 ---
 
@@ -141,6 +150,10 @@ While you mirror, the receiver checks with your device every few seconds. If the
 | **Never** | Not recommended. A lost device leaves a frozen picture until you stop and start the receiver. |
 
 A longer timeout only helps when the device goes quiet and then comes back. If your iPhone ends mirroring itself (for example when you stop it in Control Center), no timeout keeps the session. From the terminal, set it with `AIRPLAY_RESET=<seconds>`.
+
+### 🩺 Connection diagnostics
+
+If mirroring keeps dropping, turn on **Connection diagnostics** under **Advanced**. While you mirror, the Activity log then shows the streaming reports your device sends, such as its frame rate and how many frames it dropped. Rising drops or a falling frame rate just before a disconnect point to Wi-Fi trouble. A drop with no warning signs usually means the device itself ended the session, for example because it locked or switched networks. Diagnostics fill the log quickly, so turn them off when you're done. From the terminal, use `AIRPLAY_DIAGNOSTICS=1`.
 
 ### 🚀 Start at login (optional)
 
@@ -218,7 +231,7 @@ From a source install: delete `~/.local/bin/airplay-receiver*`, `~/.local/share/
 | Connects, then `invalid ntp_time` and no video | Old UxPlay — run `sudo airplay-build-uxplay` to install the current engine |
 | Mirror window won't go fullscreen | Use the **Resizable window (X11)** output; then **double-click** / **F11** |
 | Picture is a narrow strip | Portrait phone — rotate to landscape |
-| Mirroring drops after a while on its own | Raise **Connection timeout** to 3 minutes, and check the Activity log around the drop |
+| Mirroring drops after a while on its own | Raise **Connection timeout** to 3 minutes. Turn on **Connection diagnostics** and check the Activity log around the drop |
 | Startup service doesn't start at login | `airplay-receiver service status`, then `airplay-receiver service logs`. Check that the entry is on in your desktop's Startup Applications |
 | `Fontconfig error … out of memory` on launch | Harmless system warning; `fc-cache -rf` clears it |
 

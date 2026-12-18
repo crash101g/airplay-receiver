@@ -41,14 +41,21 @@ for _ns, _ver, _pkg in (("Gtk", "4.0", "gir1.2-gtk-4.0"), ("Adw", "1", "gir1.2-a
 from gi.repository import Gtk, Adw, GLib, Gio, GObject, Pango
 
 import argparse
+from datetime import datetime
 import json
 import os
 import re
 import shlex
 import signal
+import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
+import threading
+import urllib.error
+import urllib.request
 
 
 # ---- libadwaita compatibility --------------------------------------------------
@@ -174,7 +181,7 @@ def ToolbarView():
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.13.1"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.14.0"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -336,6 +343,30 @@ def redact_argv(argv):
     return out
 
 
+def parse_journal_line(line):
+    """One line of `journalctl -o json`: (message, when it was logged), or
+    (None, None) if it isn't a log entry."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None, None
+    if not isinstance(entry, dict):
+        return None, None
+    msg = entry.get("MESSAGE")
+    if isinstance(msg, list):   # journald sends non-UTF-8 text as bytes
+        try:
+            msg = bytes(msg).decode("utf-8", "replace")
+        except (TypeError, ValueError):
+            msg = None
+    if not isinstance(msg, str):
+        return None, None
+    try:
+        when = datetime.fromtimestamp(int(entry["__REALTIME_TIMESTAMP"]) / 1e6)
+    except (KeyError, TypeError, ValueError):
+        when = None
+    return msg, when
+
+
 def on_text_changed(row, callback):
     """Connect to a text row's "changed" signal, real or stand-in."""
     target = row._entry if isinstance(row, _CompatEntryRow) else row
@@ -351,6 +382,268 @@ WHO = {
 def _row_button(label):
     btn = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
     return btn
+
+
+# ---- Updates -------------------------------------------------------------------
+# New versions are GitHub releases. Each carries a .deb, and its source tarball
+# holds scripts/install.sh, so the app updates itself the way it was installed.
+REPO = "crash101g/airplay-receiver"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+MAX_DOWNLOAD = 64 * 1024 * 1024   # a release is well under 1 MB; refuse anything huge
+
+
+def parse_version(text):
+    """ "v1.14.0" or "1.14.0" -> (1, 14, 0); None if it isn't a version."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)", (text or "").strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def _http_get(url, accept="application/json"):
+    req = urllib.request.Request(url, headers={
+        "Accept": accept, "User-Agent": f"airplay-receiver/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read(MAX_DOWNLOAD + 1)
+    if len(data) > MAX_DOWNLOAD:
+        raise OSError("the download is unexpectedly large")
+    return data
+
+
+def fetch_latest_release():
+    """The newest published release: its version, page and downloads.
+    Raises OSError with a readable message if GitHub can't be reached."""
+    try:
+        info = json.loads(_http_get(LATEST_RELEASE_API))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise OSError("no releases have been published yet")
+        if e.code in (403, 429):
+            raise OSError("GitHub is limiting requests; try again in an hour")
+        raise OSError(f"GitHub answered {e.code}")
+    except urllib.error.URLError as e:
+        raise OSError(f"can't reach GitHub ({e.reason})")
+    except ValueError:
+        raise OSError("GitHub sent an answer this app doesn't understand")
+    version = parse_version(info.get("tag_name"))
+    if not version:
+        raise OSError("the latest release has no version number")
+    deb = next((a.get("browser_download_url") for a in info.get("assets", [])
+                if str(a.get("name", "")).endswith("_all.deb")), None)
+    return {"version": version,
+            "label": ".".join(map(str, version)),
+            "page": info.get("html_url") or f"https://github.com/{REPO}/releases",
+            "deb": deb,
+            "tarball": info.get("tarball_url")}
+
+
+def app_path():
+    return os.path.realpath(sys.argv[0])
+
+
+def installed_from_deb():
+    """The .deb puts the app in /usr/bin; install.sh puts it under your home."""
+    return app_path().startswith("/usr/")
+
+
+def _safe_extract(tar, dest):
+    if hasattr(tarfile, "data_filter"):
+        tar.extractall(dest, filter="data")
+        return
+    root = os.path.realpath(dest)
+    for m in tar.getmembers():
+        target = os.path.realpath(os.path.join(dest, m.name))
+        if not (m.isfile() or m.isdir()) or os.path.commonpath([root, target]) != root:
+            raise OSError(f"unsafe file in the download: {m.name}")
+    tar.extractall(dest)
+
+
+def install_release(release, progress):
+    """Download and install a release; progress(text) reports each step.
+    Returns (ok, message). Runs in a worker thread: no GTK calls here."""
+    tmp = tempfile.mkdtemp(prefix="airplay-update-")
+    try:
+        if installed_from_deb():
+            if not release["deb"]:
+                return False, "this release has no .deb to install"
+            if not shutil.which("pkexec"):
+                return False, "pkexec is missing, so the update can't ask for your password"
+            progress(f"Downloading version {release['label']}…")
+            deb = os.path.join(tmp, os.path.basename(release["deb"]))
+            with open(deb, "wb") as f:
+                f.write(_http_get(release["deb"], "*/*"))
+            os.chmod(tmp, 0o755)       # let apt's sandbox user read the file
+            os.chmod(deb, 0o644)
+            progress("Installing: enter your password when asked…")
+            r = subprocess.run(["pkexec", "apt-get", "install", "-y", deb],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if r.returncode in (126, 127):
+                return False, "the password prompt was cancelled"
+        else:
+            prefix = os.path.dirname(os.path.dirname(app_path()))
+            if os.path.isfile(os.path.join(prefix, "scripts", "install.sh")):
+                return False, ("this copy runs from a source folder; update it with "
+                               "git pull, then scripts/install.sh")
+            if not release["tarball"]:
+                return False, "this release has no source download"
+            progress(f"Downloading version {release['label']}…")
+            archive = os.path.join(tmp, "release.tar.gz")
+            with open(archive, "wb") as f:
+                f.write(_http_get(release["tarball"], "*/*"))
+            src = os.path.join(tmp, "src")
+            with tarfile.open(archive) as tar:
+                _safe_extract(tar, src)
+            tops = os.listdir(src)
+            installer = os.path.join(src, tops[0], "scripts", "install.sh") if len(tops) == 1 else ""
+            if not os.path.isfile(installer):
+                return False, "the download has no installer in it"
+            progress("Installing…")
+            # Install where this copy lives (~/.local/bin/... -> ~/.local).
+            env = dict(os.environ, PREFIX=prefix)
+            r = subprocess.run(["bash", installer], stdin=subprocess.DEVNULL, env=env,
+                               capture_output=True, text=True, timeout=900)
+        if r.returncode != 0:
+            lines = (r.stderr or r.stdout).strip().splitlines()
+            detail = ANSI_RE.sub("", lines[-1]) if lines else f"exit status {r.returncode}"
+            return False, f"the installer failed: {detail}"
+        return True, f"Updated to version {release['label']}"
+    except subprocess.TimeoutExpired:
+        return False, "the installer took too long"
+    except (OSError, tarfile.TarError) as e:
+        return False, str(e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class AboutWindow(Adw.Window):
+    """The app's name and version, with a check for a newer release and a
+    button to install it. Checks once each time it opens."""
+
+    def __init__(self, parent):
+        super().__init__(transient_for=parent, modal=True, destroy_with_parent=True,
+                         title=f"About {APP_NAME}", default_width=440, resizable=False)
+        self.parent = parent
+        self.release = None
+        self.busy = False
+        self.updated = False
+
+        toolbar = ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                      margin_top=12, margin_bottom=24, margin_start=24, margin_end=24)
+        box.append(Gtk.Image(icon_name="airplay-receiver", pixel_size=96, margin_bottom=6))
+        name = Gtk.Label(label=APP_NAME, wrap=True, justify=Gtk.Justification.CENTER)
+        name.add_css_class("title-1")
+        box.append(name)
+        version = Gtk.Label(label=f"Version {APP_VERSION}")
+        version.add_css_class("dim-label")
+        box.append(version)
+        box.append(Gtk.Label(label="Mirror your iPhone, iPad or Mac to this computer.",
+                             wrap=True, justify=Gtk.Justification.CENTER, margin_top=6))
+
+        updates = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, margin_top=18)
+        updates.add_css_class("boxed-list")
+        self.row = Adw.ActionRow(title="Updates")
+        self.spinner = Gtk.Spinner(valign=Gtk.Align.CENTER)
+        self.row.add_suffix(self.spinner)
+        self.button = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.button.connect("clicked", self._on_button)
+        self.row.add_suffix(self.button)
+        updates.append(self.row)
+        box.append(updates)
+
+        links = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=12)
+        self.notes = Gtk.LinkButton(uri=f"https://github.com/{REPO}/releases",
+                                    label="What's new")
+        self.notes.set_visible(False)
+        links.append(self.notes)
+        links.append(Gtk.LinkButton(uri=f"https://github.com/{REPO}", label="Website"))
+        links.append(Gtk.LinkButton(uri=f"https://github.com/{REPO}/blob/main/LICENSE",
+                                    label="License: GPL-3.0"))
+        box.append(links)
+        toolbar.set_content(box)
+        self.set_content(toolbar)
+        self._check()
+
+    def _state(self, subtitle, button=None, suggested=False, working=False):
+        self.row.set_subtitle(subtitle)
+        self.spinner.set_visible(working)
+        self.spinner.set_spinning(working)
+        self.button.set_visible(button is not None)
+        if button:
+            self.button.set_label(button)
+        if suggested:
+            self.button.add_css_class("suggested-action")
+        else:
+            self.button.remove_css_class("suggested-action")
+
+    def _on_button(self, _btn):
+        if self.updated:
+            self.parent.restart_app()
+        elif self.release and self.release["version"] > parse_version(APP_VERSION):
+            self._update()
+        else:
+            self._check()
+
+    def _run(self, work, done):
+        """work() in a thread, then done(result) back on the GTK thread."""
+        self.busy = True
+        def target():
+            result = work()
+            GLib.idle_add(lambda: (self._finish(done, result), GLib.SOURCE_REMOVE)[1])
+        threading.Thread(target=target, daemon=True).start()
+
+    def _finish(self, done, result):
+        self.busy = False
+        done(result)
+
+    def _check(self):
+        if self.busy:
+            return
+        self._state("Checking for a newer version…", working=True)
+        def work():
+            try:
+                return fetch_latest_release()
+            except OSError as e:
+                return e
+        self._run(work, self._checked)
+
+    def _checked(self, result):
+        if isinstance(result, OSError):
+            self._state(f"Couldn't check for updates: {result}", "Try again")
+            return
+        self.release = result
+        self.notes.set_uri(result["page"])
+        mine = parse_version(APP_VERSION)
+        if result["version"] > mine:
+            self.notes.set_visible(True)
+            ask = " You'll be asked for your password." if installed_from_deb() else ""
+            self._state(f"Version {result['label']} is available.{ask}",
+                        "Update", suggested=True)
+        elif result["version"] == mine:
+            self._state("You have the latest version", "Check again")
+        else:
+            self._state(f"This is newer than the latest release ({result['label']})",
+                        "Check again")
+
+    def _update(self):
+        if self.busy:
+            return
+        release = self.release
+        self._state(f"Downloading version {release['label']}…", working=True)
+        def progress(text):
+            GLib.idle_add(lambda: (self._state(text, working=True), GLib.SOURCE_REMOVE)[1])
+        self.parent.append_soon(f"Updating to version {release['label']}…\n")
+        self._run(lambda: install_release(release, progress), self._updated)
+
+    def _updated(self, result):
+        ok, msg = result
+        self.parent._append(f"{msg}.\n" if ok else f"Update failed: {msg}\n")
+        if ok:
+            self.updated = True
+            running = " Your receiver starts again by itself." if self.parent.proc else ""
+            self._state(f"{msg}. Restart the app to use it.{running}",
+                        "Restart now", suggested=True)
+        else:
+            self._state(f"Update failed: {msg}", "Try again")
 
 
 class ReceiverWindow(Adw.ApplicationWindow):
@@ -388,6 +681,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         toolbar.add_top_bar(header)
 
         menu = Gio.Menu()
+        menu.append("Check for Updates…", "win.about")
         menu.append("About AirPlay Receiver", "win.about")
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                   tooltip_text="Main menu")
@@ -515,6 +809,14 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.adv_row.add_row(self.reset_row)
         for row in (self.sink_row, self.fps_row, self.reset_row):
             row.connect("notify::selected", lambda *_: self._update_rows())
+        # uxplay -FPSdata: log the device's own streaming reports (frame rate,
+        # dropped frames), to see trouble building up before a disconnect.
+        self.diag_row = SwitchRow(
+            title="Connection diagnostics",
+            subtitle="Log the frame rate and dropped frames your device reports "
+                     "while mirroring. Helps find out why mirroring drops")
+        self.diag_row.connect("notify::active", lambda *_: self._update_rows())
+        self.adv_row.add_row(self.diag_row)
 
         self.login_row = Adw.ExpanderRow(title="Start at login")
         grp.add(self.login_row)
@@ -569,6 +871,9 @@ class ReceiverWindow(Adw.ApplicationWindow):
                                 top_margin=8, bottom_margin=8, left_margin=14,
                                 right_margin=14)
         self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        # Stays at the end of the text as lines are added (right gravity).
+        buf = self.log.get_buffer()
+        self._log_end = buf.create_mark(None, buf.get_end_iter(), False)
         scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroller.set_child(self.log)
         # Stick to the newest line as text arrives or the panel resizes,
@@ -608,8 +913,12 @@ class ReceiverWindow(Adw.ApplicationWindow):
         if self._log_follow:
             self._scroll_log_end(adj)
 
-    def _scroll_log_end(self, adj):
-        adj.set_value(adj.get_upper() - adj.get_page_size())
+    def _scroll_log_end(self, _adj=None):
+        # Let the text view scroll itself: it waits until the new lines are
+        # measured. Setting the adjustment directly used GTK's first, too-tall
+        # estimate, so even a short log was scrolled and its first line hid
+        # under the header.
+        self.log.scroll_to_mark(self._log_end, 0.0, True, 0.0, 1.0)
         return GLib.SOURCE_REMOVE
 
     def _show_log_panel(self, show):
@@ -653,7 +962,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         on_text_changed(self.pw_row, changed)
         for row in (self.who_row, self.fps_row, self.sink_row, self.reset_row):
             row.connect("notify::selected", changed)
-        for row in (self.audio_row, self.fs_row, self.lowlat_row):
+        for row in (self.audio_row, self.fs_row, self.lowlat_row, self.diag_row):
             row.connect("notify::active", changed)
 
     def _on_setting_changed(self):
@@ -695,6 +1004,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self._select_key(self.reset_row, self._reset_keys, s.get("reset"))
         if isinstance(s.get("low_latency"), bool):
             self.lowlat_row.set_active(s["low_latency"])
+        self.diag_row.set_active(s.get("diagnostics") is True)
         fs = s.get("fullscreen")
         self.fs_row.set_active(fs if isinstance(fs, bool) else service_load_fullscreen())
         self.show_row.set_active(s.get("show_on_connect") is not False)
@@ -742,6 +1052,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             "fps": self._fps_keys[self.fps_row.get_selected()],
             "reset": self._reset_keys[self.reset_row.get_selected()],
             "low_latency": self.lowlat_row.get_active(),
+            "diagnostics": self.diag_row.get_active(),
             "fullscreen": self.fs_row.get_active(),
             "show_on_connect": self.show_row.get_active(),
             "show_log": self._log_shown,
@@ -758,7 +1069,8 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.who_row.set_subtitle(WHO[who][1])
         self.pw_row.set_visible(who == "password")
         video = not self.audio_row.get_active()
-        for row in (self.fs_row, self.lowlat_row, self.fps_row, self.sink_row):
+        for row in (self.fs_row, self.lowlat_row, self.fps_row, self.sink_row,
+                    self.diag_row):
             row.set_sensitive(video)
         self.fps_row.set_subtitle(FPS[self._fps_keys[self.fps_row.get_selected()]][1])
         self.sink_row.set_subtitle(SINKS[self._sink_keys[self.sink_row.get_selected()]][1])
@@ -770,7 +1082,8 @@ class ReceiverWindow(Adw.ApplicationWindow):
                 "Audio off",
                 FPS[self._fps_keys[self.fps_row.get_selected()]][0],
                 SINKS[self._sink_keys[self.sink_row.get_selected()]][0],
-                RESET[reset][0] + " timeout")))
+                RESET[reset][0] + " timeout")
+                + (("Diagnostics on",) if self.diag_row.get_active() else ())))
         else:
             self.adv_row.set_subtitle(f"Audio only · {RESET[reset][0]} timeout")
         self._update_status()
@@ -818,9 +1131,15 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.pin_banner.set_title(msg)
         self.pin_banner.set_revealed(True)
 
-    def _append(self, text):
+    def _append(self, text, when=None):
+        """Add text to the log, each non-blank line stamped with the time it
+        happened (now, unless given), so the log shows how long a session
+        lasted and when a device dropped."""
+        stamp = (when or datetime.now()).strftime("%H:%M:%S  ")
+        stamped = "".join(stamp + line if line.strip() else line
+                          for line in text.splitlines(keepends=True))
         buf = self.log.get_buffer()
-        buf.insert(buf.get_end_iter(), text)
+        buf.insert(buf.get_end_iter(), stamped)
         # Drop the oldest lines once the log is over the cap.
         extra = buf.get_line_count() - LOG_MAX_LINES
         if extra > 0:
@@ -843,6 +1162,9 @@ class ReceiverWindow(Adw.ApplicationWindow):
             if self.fs_row.get_active():
                 # -fs: open the video window fullscreen (double-click / F11 to leave).
                 argv += ["-fs"]
+            if self.diag_row.get_active():
+                # -FPSdata: log the device's streaming reports (fps, drops).
+                argv += ["-FPSdata"]
         password = self.pw_row.get_text().strip()
         if self._wants_password() and password:
             argv += ["-pw", password]
@@ -859,13 +1181,29 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.pw_row.grab_focus()
 
     def _on_about(self, *_):
-        dlg = Gtk.AboutDialog(transient_for=self, modal=True,
-                              program_name=APP_NAME, version=APP_VERSION,
-                              logo_icon_name="airplay-receiver",
-                              comments="Mirror your iPhone, iPad or Mac to this computer.",
-                              website="https://github.com/crash101g/airplay-receiver",
-                              license_type=Gtk.License.GPL_3_0)
-        dlg.present()
+        # The About window shows the version and checks for a newer one.
+        AboutWindow(self).present()
+
+    def append_soon(self, text):
+        GLib.idle_add(lambda: (self._append(text), GLib.SOURCE_REMOVE)[1])
+
+    def restart_app(self):
+        """Reopen the app on the newly installed version. The new copy waits
+        until this one and its receiver have exited (so the AirPlay ports are
+        free), and starts the receiver again if this window was running one."""
+        pids = [str(os.getpid())]
+        args = [sys.executable, app_path()]
+        if self.proc is not None:
+            if self.proc.get_identifier():
+                pids.append(self.proc.get_identifier())
+            args.append("--start")
+        script = ('for p in $PIDS; do while kill -0 "$p" 2>/dev/null; do sleep 0.2; done; '
+                  'done; exec "$@"')
+        subprocess.Popen(["bash", "-c", script, "restart"] + args,
+                         env=dict(os.environ, PIDS=" ".join(pids)),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        self.close()
 
     # ---- startup service -----------------------------------------------------
     def _service_state(self):
@@ -989,8 +1327,10 @@ class ReceiverWindow(Adw.ApplicationWindow):
     def _follow_service_log(self, on):
         """Stream the background receiver's journal into the log, or stop."""
         if on and self._journal is None:
+            # JSON, so earlier lines keep the time they were logged, not the
+            # time we read them.
             argv = ["journalctl", "--user", "-u", SERVICE_UNIT, "-f", "-n", "40",
-                    "-o", "cat", "--no-pager"]
+                    "-o", "json", "--output-fields=MESSAGE", "--no-pager"]
             setpriv = GLib.find_program_in_path("setpriv")
             if setpriv:
                 argv = [setpriv, "--pdeathsig", "TERM"] + argv
@@ -1005,7 +1345,7 @@ class ReceiverWindow(Adw.ApplicationWindow):
             self._append("— background receiver log —\n")
             self._journal_cancel = Gio.Cancellable()
             stream = Gio.DataInputStream.new(self._journal.get_stdout_pipe())
-            self._read_line(stream, self._journal_cancel)
+            self._read_line(stream, self._journal_cancel, journal=True)
         elif not on and self._journal is not None:
             self._journal_cancel.cancel()
             self._journal.force_exit()
@@ -1068,9 +1408,9 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self._read_line(stream, self.cancellable)
         self.proc.wait_async(None, self._on_proc_exit)
 
-    def _read_line(self, stream, cancellable):
+    def _read_line(self, stream, cancellable, journal=False):
         stream.read_line_async(GLib.PRIORITY_DEFAULT, cancellable, self._on_line,
-                               (stream, cancellable))
+                               (stream, cancellable, journal))
 
     def _on_line(self, stream, result, data):
         try:
@@ -1079,12 +1419,18 @@ class ReceiverWindow(Adw.ApplicationWindow):
             return
         if line is None:
             return
+        when = None
+        if data[2]:
+            line, when = parse_journal_line(line)
+            if line is None:
+                self._read_line(*data)
+                return
         line = ANSI_RE.sub("", line)
         # uxplay quotes the password in some errors (e.g. "too short").
         for secret in (self._secret, self._svc_secret):
             if secret:
                 line = line.replace(secret, "****")
-        self._append(line + "\n")
+        self._append(line + "\n", when)
         self._read_line(*data)
 
     def _on_proc_exit(self, proc, _result):

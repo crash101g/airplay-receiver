@@ -25,7 +25,7 @@
 #   airplay-receiver-service clear-password
 #
 # The service uses the settings saved by the app (name, mode, video output,
-# frame rate, low latency, connection timeout) from ~/.config/airplay-receiver/settings.json.
+# frame rate, low latency, connection timeout, diagnostics) from ~/.config/airplay-receiver/settings.json.
 # When a device connects, it opens the app (unless "Show this app when a
 # device connects" is off), so you can see and stop the background receiver.
 # The app does not save passwords; for "Password required" mode the service
@@ -34,7 +34,7 @@
 #
 set -euo pipefail
 
-VERSION="1.13.1"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.14.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -134,7 +134,7 @@ EOF
   mv "$AUTOSTART_FILE.tmp" "$AUTOSTART_FILE"
 }
 
-# Print the saved settings as shell assignments: name mode sink fps lowlat reset fullscreen.
+# Print the saved settings as shell assignments: name mode sink fps lowlat reset fullscreen diag.
 read_settings() {
   python3 -I - "$SETTINGS" "$SVC_CONF" <<'PY'
 import json, shlex, sys
@@ -158,8 +158,10 @@ reset = s.get("reset") if isinstance(s.get("reset"), str) and s["reset"].isdigit
 # "Open fullscreen" lives in the app's settings; service.json is the older place.
 fs = s.get("fullscreen") if isinstance(s.get("fullscreen"), bool) else svc.get("fullscreen")
 fullscreen = "1" if fs is True else "0"
+diag = "1" if s.get("diagnostics") is True else "0"
 for k, v in (("name", name), ("mode", mode), ("sink", sink), ("fps", fps),
-             ("lowlat", lowlat), ("reset", reset), ("fullscreen", fullscreen)):
+             ("lowlat", lowlat), ("reset", reset), ("fullscreen", fullscreen),
+             ("diag", diag)):
     print(f"{k}={shlex.quote(v)}")
 PY
 }
@@ -168,7 +170,7 @@ PY
 cmd_run() {
   local wrapper; wrapper="$(cli)"
   [ -n "$wrapper" ] || { info "airplay-receiver command not found"; exit $EX_CONFIG; }
-  local name mode sink fps lowlat reset fullscreen
+  local name mode sink fps lowlat reset fullscreen diag
   eval "$(read_settings)"
 
   local pw=""
@@ -200,7 +202,7 @@ cmd_run() {
   local rc
   set +e
   AIRPLAY_NAME="$name" AIRPLAY_SINK="$sink" AIRPLAY_FPS="$fps" \
-  AIRPLAY_LOWLATENCY="$lowlat" AIRPLAY_RESET="$reset" \
+  AIRPLAY_LOWLATENCY="$lowlat" AIRPLAY_RESET="$reset" AIRPLAY_DIAGNOSTICS="$diag" \
     "${buf[@]}" "$wrapper" "${preset[@]}" "${extra[@]}" 2>&1 | watch_connections
   rc=${PIPESTATUS[0]}
   set -e
