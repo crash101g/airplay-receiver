@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.14.1-blue)
+![version](https://img.shields.io/badge/version-1.14.2-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -88,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.14.1_all.deb
+sudo apt install ./airplay-receiver_1.14.2_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -153,7 +153,7 @@ A longer timeout only helps when the device goes quiet and then comes back. If y
 
 ### 🩺 Connection diagnostics
 
-If mirroring keeps dropping, turn on **Connection diagnostics** under **Advanced**. While you mirror, the Activity log then shows the streaming reports your device sends, such as its frame rate and how many frames it dropped. Rising drops or a falling frame rate just before a disconnect point to Wi-Fi trouble. A drop with no warning signs usually means the device itself ended the session, for example because it locked or switched networks. Diagnostics fill the log quickly, so turn them off when you're done. From the terminal, use `AIRPLAY_DIAGNOSTICS=1`.
+If mirroring keeps dropping, turn on **Connection diagnostics** under **Advanced**. While you mirror, the Activity log then sums up the streaming reports your device sends, such as `Stream OK: 60 fps, 0 dropped frames/s, round trip 7 ms`. A **Stream OK** line appears every 30 seconds while all is well. A **Stream warning** line appears for every second the device drops 5 or more frames or reports packet loss. Warnings just before a disconnect point to Wi-Fi trouble. A drop with no warnings usually means the device itself ended the session, for example because it locked or switched networks. The full reports still go to the background receiver's journal (`journalctl --user -u airplay-receiver`). From the terminal, use `AIRPLAY_DIAGNOSTICS=1`.
 
 ### 🚀 Start at login (optional)
 
