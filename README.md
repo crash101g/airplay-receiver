@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.14.2-blue)
+![version](https://img.shields.io/badge/version-1.14.3-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -42,7 +42,7 @@ A native **GTK4 / libadwaita** app that fits right into Pop!_OS COSMIC and GNOME
 - **AirPlay**, always in view — the **Display name**, **Who can connect** (anyone on your network, or only with a password), **Open fullscreen** and **Low latency**
 - **Advanced**, folded away with a one-line summary — **Audio only**, **Frame rate**, **Video output**, **Connection timeout** and **Connection diagnostics** (see below)
 - **Start at login**, folded the same way — the optional background receiver (see below)
-- The **Activity log** panel, with **Copy** and **Clear** buttons. Each line starts with the time it happened, so you can see how long a session lasted and when a device dropped. The **Log** button in the title bar shows or hides it, and the window widens or narrows to match. While the background receiver runs, its log shows here too.
+- The **Activity log** panel, with **Copy** and **Clear** buttons. Each line starts with the time it happened, so you can see how long a session lasted and when a device dropped. The **Log** button in the title bar shows it (▸ Log) or hides it (◂ Log), and the window widens or narrows to match. While the background receiver runs, its log shows here too.
 
 Settings are saved as you change them.
 
@@ -88,7 +88,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.14.2_all.deb
+sudo apt install ./airplay-receiver_1.14.3_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.

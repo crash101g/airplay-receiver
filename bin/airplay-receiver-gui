@@ -182,7 +182,7 @@ def ToolbarView():
 
 APP_ID = "org.popos.AirPlayReceiver"
 APP_NAME = "Apple AirPlay Receiver"
-APP_VERSION = "1.14.2"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
+APP_VERSION = "1.14.3"   # keep in sync with bin/airplay-receiver, airplay-receiver-service and install.sh
 
 # Preset name -> (label, subtitle, extra uxplay args)
 PRESETS = {
@@ -768,8 +768,14 @@ class ReceiverWindow(Adw.ApplicationWindow):
         about = Gio.SimpleAction.new("about", None)
         about.connect("activate", self._on_about)
         self.add_action(about)
-        self.log_btn = Gtk.ToggleButton(label="Log", active=self._log_shown,
-                                        tooltip_text="Show or hide the activity log")
+        # Flat, with an arrow that says which way the log will move: out to
+        # the right when hidden, back in when shown. A plain toggle button
+        # just looked like a filled box when on.
+        self._log_btn_content = Adw.ButtonContent(label="Log")
+        self.log_btn = Gtk.ToggleButton(active=self._log_shown,
+                                        child=self._log_btn_content)
+        self.log_btn.add_css_class("flat")
+        self._update_log_btn()
         self.log_btn.connect("toggled", self._on_log_toggled)
         header.pack_end(self.log_btn)
 
@@ -1007,11 +1013,20 @@ class ReceiverWindow(Adw.ApplicationWindow):
         self.settings_page.set_hexpand(not show)
         self.log_panel.set_hexpand(show)
 
+    def _update_log_btn(self):
+        if self._log_shown:
+            self._log_btn_content.set_icon_name("pan-start-symbolic")
+            self.log_btn.set_tooltip_text("Hide the activity log")
+        else:
+            self._log_btn_content.set_icon_name("pan-end-symbolic")
+            self.log_btn.set_tooltip_text("Show the activity log")
+
     def _on_log_toggled(self, btn):
         show = btn.get_active()
         if show == self._log_shown:
             return
         self._log_shown = show
+        self._update_log_btn()
         width, height = self.get_width(), self.get_height()
         self._show_log_panel(show)
         # Grow the window to make room for the log, and shrink it back after.
