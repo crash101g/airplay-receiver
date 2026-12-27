@@ -27,14 +27,15 @@
 # The service uses the settings saved by the app (name, mode, video output,
 # frame rate, low latency, connection timeout, diagnostics) from ~/.config/airplay-receiver/settings.json.
 # When a device connects, it opens the app (unless "Show this app when a
-# device connects" is off), so you can see and stop the background receiver.
+# device connects" is off, or the COSMIC panel applet is running), so you can see
+# and stop the background receiver.
 # The app does not save passwords; for "Password required" mode the service
 # keeps its password in ~/.config/airplay-receiver/service-password, readable
 # only by you (mode 0600).
 #
 set -euo pipefail
 
-VERSION="1.14.3"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
+VERSION="1.15.0"   # keep in sync with airplay-receiver, airplay-receiver-gui and install.sh
 
 UNIT="airplay-receiver.service"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -236,8 +237,17 @@ sys.exit(1 if isinstance(d, dict) and d.get("show_on_connect") is False else 0)
 PY
 }
 
+# The optional COSMIC panel applet (scripts/install-applet.sh) already shows the
+# receiver and can stop it.
+applet_running() {
+  pgrep -u "$(id -u)" -f '^[^ ]*/airplay-receiver-applet$' >/dev/null
+}
+
 show_app() {
   show_on_connect || return 0
+  # Opening the app would push the mirror into the background: COSMIC puts a new
+  # window in front, even one that asks to start minimized.
+  applet_running && return 0
   local gui="$HERE/airplay-receiver-gui"
   [ -x "$gui" ] || gui="$(command -v airplay-receiver-gui || true)"
   [ -n "$gui" ] || return 0
@@ -367,6 +377,6 @@ case "${1:-status}" in
   clear-password)  rm -f "$SECRET"; info "Service password removed." ;;
   set-fullscreen)  shift; cmd_set_fullscreen "$@" ;;
   -V|--version|version) echo "airplay-receiver-service $VERSION" ;;
-  -h|--help|help)  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)               die "unknown command '$1'. Run 'airplay-receiver-service help'." ;;
 esac

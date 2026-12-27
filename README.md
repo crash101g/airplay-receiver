@@ -6,7 +6,7 @@
 
 A clean GTK4 app **and** a friendly command line, powered by a patched, up-to-date [UxPlay](https://github.com/FDH2/UxPlay) engine. One-command install. No cloud, no account, no dongle.
 
-![version](https://img.shields.io/badge/version-1.14.3-blue)
+![version](https://img.shields.io/badge/version-1.15.0-blue)
 ![license](https://img.shields.io/badge/license-GPLv3-green)
 ![platform](https://img.shields.io/badge/platform-Linux-informational)
 ![desktop](https://img.shields.io/badge/Pop!__OS%20COSMIC-tested-success)
@@ -28,6 +28,7 @@ Mirror an **iPhone, iPad, or Mac** screen (with audio) onto your Linux computer 
 - 🏷️ **Clean device name** — shows a name you choose, not your computer's hostname
 - 🖱️ **Two ways to use it** — a point-and-click app *and* a scriptable CLI
 - 🚀 **Optional start at login** — flip one switch to run the receiver in the background every time you log in; flip it off to remove it
+- 🧩 **Optional COSMIC panel applet** — start and stop the receiver from the top-right corner of Pop!_OS COSMIC
 - 📦 **Self-contained** — bundles and builds a current, patched UxPlay engine; no hunting for the right version
 
 > **Why not just install UxPlay from your distro?** Distro packages are often **years out of date** and fail to mirror from recent iPhones/iOS (you get an `invalid ntp_time` error and no video). This project builds a **current, patched** engine for you automatically.
@@ -88,7 +89,7 @@ Works on both **Wayland** (including COSMIC) and **X11** sessions. Fullscreen-by
 Download the latest `airplay-receiver_*.deb` from the [Releases](../../releases) page, then:
 
 ```bash
-sudo apt install ./airplay-receiver_1.14.3_all.deb
+sudo apt install ./airplay-receiver_1.15.0_all.deb
 ```
 
 That's it. `apt` pulls the dependencies, and the package **compiles and installs the bundled UxPlay engine on first install** (a one-time ~1–2 minute build — that's why the build toolchain is listed as a dependency). When it finishes, look for **AirPlay Receiver** in your app launcher.
@@ -108,6 +109,25 @@ Or build the engine yourself at any time:
 ```bash
 ./scripts/build-uxplay.sh
 ```
+
+### 🧩 COSMIC panel applet (optional)
+
+On Pop!_OS COSMIC you can add a small applet to the right side of the top panel. Its icon is filled in while a receiver is running. Click it to turn the background receiver on or off, or to open the app.
+
+It's a separate, native Rust applet that you build yourself; neither the `.deb` nor `install.sh` installs it. Install AirPlay Receiver first, get [Rust](https://rustup.rs) 1.93 or newer, then:
+
+```bash
+git clone https://github.com/crash101g/airplay-receiver.git
+cd airplay-receiver
+./scripts/install-applet.sh              # build it, install it to ~/.local, add it to the panel
+./scripts/install-applet.sh --remove     # take it off the panel and uninstall it
+```
+
+The first build downloads and compiles COSMIC's toolkit, so it takes a while. To choose the applet's place yourself, use `--no-panel`, then add it in **Settings → Desktop → Panel → Configure panel applets**.
+
+While the applet is running, the app window doesn't open when a device connects, even with **Show this app when a device connects** on, so the mirrored screen stays in front.
+
+The applet starts the receiver with the settings saved in the app. If those ask for a password and none is stored for the background receiver, it tells you to start it from the app instead. Turning it off stops any running receiver, including one started from the app or a terminal. The app's updater doesn't update the applet: run `git pull` and the script again for that.
 
 ### Build the `.deb` yourself
 
@@ -218,6 +238,8 @@ If you turned on **Start at login**, turn it off first (or run `airplay-receiver
 sudo apt remove airplay-receiver          # remove the app
 sudo apt purge  airplay-receiver          # also remove the built engine in /usr/local
 ```
+
+If you added the COSMIC applet, remove it with `./scripts/install-applet.sh --remove`.
 
 From a source install: delete `~/.local/bin/airplay-receiver*`, `~/.local/share/applications/airplay-receiver*.desktop`, and `/usr/local/bin/uxplay` if you built the engine.
 
