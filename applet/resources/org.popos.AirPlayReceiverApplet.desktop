@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=AirPlay Receiver
+Comment=Start and stop the AirPlay receiver from the panel
+Exec=airplay-receiver-applet
+Icon=airplay-receiver
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;airplay;mirror;cast;
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
